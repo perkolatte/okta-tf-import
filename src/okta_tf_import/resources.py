@@ -162,7 +162,7 @@ def auth_servers(client: OktaClient) -> Result:
     found = []
     for s in client.get_all("/api/v1/authorizationServers"):
         name = s.get("name", s["id"])
-        # TODO(verify on a real org): confirm okta_auth_server_default imports by the server's ID.
+        # Verified on a real org: okta_auth_server_default imports by the server's ID.
         tf_type = "okta_auth_server_default" if name == "default" else "okta_auth_server"
         found.append(Found(tf_type, s["id"], name))
     return found, []

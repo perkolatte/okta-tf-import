@@ -2,7 +2,7 @@
 
 Generate Terraform `import` blocks for the objects already in your Okta org, so you can bring an existing org under the [okta/okta](https://registry.terraform.io/providers/okta/okta/latest) provider without looking up every ID by hand.
 
-> **Status: early (v0.1).** Tested against a mocked Okta API. Real-org testing is in progress, so review the output before applying.
+> **Status: early (v0.1).** Tested end to end against a real Okta org (see [Tested](#tested)). Review the output before applying.
 
 ## Why
 
@@ -65,6 +65,16 @@ import {
 ```
 
 Names come from Okta labels (`IT - Admins` becomes `it_admins`) and are de-duplicated per resource type.
+
+## Tested
+
+Against a fresh Okta Integrator Free Plan org with 12 objects created by Terraform (3 groups, a group rule, OIDC/SAML/bookmark apps, app group assignments, a network zone, a global session policy, an app sign-in policy, a custom authorization server):
+
+- okta-tf-import found all 12, plus the org's default authorization server, and skipped 22 Okta-owned objects with reasons.
+- `terraform plan -generate-config-out` imported all 13 without errors.
+- After `terraform apply`, a second `terraform plan` showed no changes.
+
+One known quirk: on `okta_app_oauth`, the first plan sets four provider defaults that the provider doesn't read back on import (`omit_secret`, `refresh_token_leeway`, `refresh_token_rotation`, `skip_authentication_policy`). Applying that change is harmless; the plan after it is empty.
 
 ## How it works
 
