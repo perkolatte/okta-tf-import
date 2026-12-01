@@ -29,8 +29,19 @@ class Skipped:
 
 Result = tuple[list[Found], list[Skipped]]
 
-# Apps Okta creates in every org; not something to manage in Terraform.
-BUILT_IN_APPS = {"saasure", "okta_enduser", "okta_browser_plugin", "flow"}
+# Apps Okta creates and manages itself (Admin Console, Dashboard, Workflows,
+# Access Certification Reviews, ...). Most internal names start with "okta_";
+# these two don't. Org2Org is a real catalog app people configure, so keep it.
+BUILT_IN_APP_NAMES = {"saasure", "flow"}
+MANAGEABLE_OKTA_APPS = {"okta_org2org"}
+
+
+def is_built_in_app(app: dict) -> bool:
+    name = app.get("name", "")
+    if name in MANAGEABLE_OKTA_APPS:
+        return False
+    return name in BUILT_IN_APP_NAMES or name.startswith("okta_")
+
 
 # Okta signOnMode -> provider resource type.
 APP_TYPES = {
@@ -80,7 +91,7 @@ def apps(client: OktaClient) -> Result:
     found, skipped = [], []
     for app in client.get_all("/api/v1/apps"):
         label = app.get("label", app["id"])
-        if app.get("name") in BUILT_IN_APPS:
+        if is_built_in_app(app):
             skipped.append(Skipped("app", label, "built-in Okta app"))
             continue
         tf_type = _app_type(app)
@@ -101,18 +112,37 @@ def app_group_assignments(client: OktaClient) -> Result:
     return found, []
 
 
+def _okta_managed_access_policy(client: OktaClient, policy: dict, built_in_app_ids: set[str]) -> str | None:
+    """Why an app sign-in policy belongs to Okta rather than the admin, or None.
+
+    Okta creates one per built-in app (Admin Console, Dashboard, ...) without
+    marking it `system`, plus policies it won't let you deactivate.
+    """
+    if "deactivate" not in policy.get("_links", {}):
+        return "Okta-managed app sign-in policy (can't be deactivated)"
+    mappings = client.get_all(f"/api/v1/policies/{policy['id']}/mappings")
+    app_ids = {m.get("_links", {}).get("application", {}).get("href", "").rsplit("/", 1)[-1] for m in mappings}
+    app_ids.discard("")
+    if app_ids and app_ids <= built_in_app_ids:
+        return "sign-in policy for a built-in Okta app"
+    return None
+
+
 def policies(client: OktaClient) -> Result:
     found, skipped = [], []
+    built_in_app_ids = {a["id"] for a in client.get_all("/api/v1/apps") if is_built_in_app(a)}
     for okta_type, tf_type in POLICY_TYPES.items():
         for p in client.get_all("/api/v1/policies", {"type": okta_type}):
             name = p.get("name", p["id"])
             if p.get("system"):
-                skipped.append(
-                    Skipped(
-                        "policy", name, f"system default {okta_type} policy (use {tf_type}_default-style resources)"
-                    )
-                )
+                reason = f"system default {okta_type} policy (use {tf_type}_default-style resources)"
+                skipped.append(Skipped("policy", name, reason))
                 continue
+            if okta_type == "ACCESS_POLICY":
+                reason = _okta_managed_access_policy(client, p, built_in_app_ids)
+                if reason:
+                    skipped.append(Skipped("policy", name, reason))
+                    continue
             found.append(Found(tf_type, p["id"], name))
     return found, skipped
 

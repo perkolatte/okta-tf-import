@@ -38,8 +38,11 @@ def test_apps_map_sign_on_modes():
         ("okta_app_swa", "0oa4"),
         ("okta_app_three_field", "0oa5"),
         ("okta_app_bookmark", "0oa6"),
+        ("okta_app_saml", "0oaA"),  # Org2Org is a real, configurable app
     }
     reasons = {s.label: s.reason for s in skipped}
+    assert reasons["Okta Workflows"] == "built-in Okta app"
+    assert reasons["Okta Access Certification Reviews"] == "built-in Okta app"
     assert reasons["Okta Admin Console"] == "built-in Okta app"
     assert "WS_FEDERATION" in reasons["Microsoft Office 365"]
 
@@ -56,7 +59,10 @@ def test_policies_skip_system_defaults():
         ("okta_policy_mfa", "00p4"),
         ("okta_app_signon_policy", "rst1"),
     }
-    assert len(skipped) == 2
+    reasons = {s.label: s.reason for s in skipped}
+    assert reasons["Okta Admin Console"] == "sign-in policy for a built-in Okta app"
+    assert "can't be deactivated" in reasons["Okta Account Management Policy"]
+    assert len(skipped) == 5
 
 
 def test_zones_and_auth_servers():
@@ -99,7 +105,7 @@ def test_cli_end_to_end(tmp_path, capsys):
     )
     assert code == 0
     text = out_file.read_text()
-    assert text.count("import {") == 3 + 1 + 5 + 3 + 3 + 1  # groups, rules, apps, assignments, policies, zones
+    assert text.count("import {") == 3 + 1 + 6 + 3 + 3 + 1  # groups, rules, apps, assignments, policies, zones
     assert "okta_auth_server" not in text
     assert prov_file.exists()
     err = capsys.readouterr().err

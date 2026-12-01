@@ -73,12 +73,22 @@ SAMPLE_ORG: dict[str, list[dict]] = {
         {"id": "0oa5", "name": "template_swa3field", "label": "Bank Login", "signOnMode": "BROWSER_PLUGIN"},
         {"id": "0oa6", "name": "bookmark", "label": "Benefits Site", "signOnMode": "BOOKMARK"},
         {"id": "0oa7", "name": "office365", "label": "Microsoft Office 365", "signOnMode": "WS_FEDERATION"},
+        # Seen in a real Integrator org: Okta-owned apps beyond the classic three.
+        {
+            "id": "0oa8",
+            "name": "okta_iga_reviewer",
+            "label": "Okta Access Certification Reviews",
+            "signOnMode": "OPENID_CONNECT",
+        },
+        {"id": "0oa9", "name": "okta_flow_sso", "label": "Okta Workflows", "signOnMode": "OPENID_CONNECT"},
+        {"id": "0oaA", "name": "okta_org2org", "label": "Partner Org", "signOnMode": "SAML_2_0"},
     ],
     "/api/v1/apps/0oa2/groups": [{"id": "00g2"}],
     "/api/v1/apps/0oa3/groups": [{"id": "00g2"}, {"id": "00g3"}],
     "/api/v1/apps/0oa4/groups": [],
     "/api/v1/apps/0oa5/groups": [],
     "/api/v1/apps/0oa6/groups": [{"id": "00g3"}],
+    "/api/v1/apps/0oaA/groups": [],
     "/api/v1/policies?type=OKTA_SIGN_ON": [
         {"id": "00p1", "name": "Default Policy", "system": True},
         {"id": "00p2", "name": "Contractors", "system": False},
@@ -90,8 +100,13 @@ SAMPLE_ORG: dict[str, list[dict]] = {
         {"id": "00p4", "name": "Require Okta Verify", "system": False},
     ],
     "/api/v1/policies?type=ACCESS_POLICY": [
-        {"id": "rst1", "name": "Any two factors", "system": False},
+        {"id": "rst0", "name": "Any two factors", "system": True},
+        {"id": "rst1", "name": "Engineering apps", "system": False, "_links": {"deactivate": {}}},
+        {"id": "rst2", "name": "Okta Admin Console", "system": False, "_links": {"deactivate": {}}},
+        {"id": "rst3", "name": "Okta Account Management Policy", "system": False, "_links": {}},
     ],
+    "/api/v1/policies/rst1/mappings": [{"_links": {"application": {"href": ORG + "/api/v1/apps/0oa2"}}}],
+    "/api/v1/policies/rst2/mappings": [{"_links": {"application": {"href": ORG + "/api/v1/apps/0oa1"}}}],
     "/api/v1/zones": [
         {"id": "nzo1", "name": "LegacyIpZone", "system": True},
         {"id": "nzo2", "name": "Office IPs", "system": False},
