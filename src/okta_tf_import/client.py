@@ -1,0 +1,116 @@
+"""Minimal Okta Management API client: GET with pagination and rate-limit retries.
+
+Uses only the standard library. The HTTP call is a swappable `transport`
+function so tests can run against a fake Okta without a network.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+
+
+@dataclass
+class Response:
+    status: int
+    headers: dict[str, str]  # lower-cased header names
+    body: bytes
+
+
+Transport = Callable[[str, dict[str, str]], Response]
+
+
+class OktaError(Exception):
+    """Raised when Okta returns an error the client can't recover from."""
+
+
+def urllib_transport(url: str, headers: dict[str, str]) -> Response:
+    """Default transport: a plain GET with urllib."""
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return Response(resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read())
+    except urllib.error.HTTPError as e:
+        return Response(e.code, {k.lower(): v for k, v in e.headers.items()}, e.read())
+
+
+def next_link(link_header: str | None) -> str | None:
+    """Return the rel="next" URL from an Okta Link header, if any.
+
+    Okta sends e.g.: <https://x.okta.com/api/v1/groups?after=abc>; rel="next"
+    Several links can be comma-separated, or sent as repeated headers that
+    urllib joins with ", ".
+    """
+    if not link_header:
+        return None
+    for part in link_header.split(","):
+        url_part, _, rel_part = part.partition(";")
+        if 'rel="next"' in rel_part.replace(" ", ""):
+            return url_part.strip().strip("<>")
+    return None
+
+
+class OktaClient:
+    def __init__(
+        self,
+        org_url: str,
+        token: str,
+        transport: Transport = urllib_transport,
+        sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], float] = time.time,
+        max_retries: int = 5,
+    ) -> None:
+        self.org_url = org_url.rstrip("/")
+        self._headers = {
+            "Authorization": f"SSWS {token}",
+            "Accept": "application/json",
+            "User-Agent": "okta-tf-import",
+        }
+        self._transport = transport
+        self._sleep = sleep
+        self._now = now
+        self._max_retries = max_retries
+
+    def _get(self, url: str) -> Response:
+        for attempt in range(self._max_retries + 1):
+            resp = self._transport(url, self._headers)
+            if resp.status != 429:
+                return resp
+            if attempt == self._max_retries:
+                break
+            # Okta says when the rate-limit window resets (epoch seconds).
+            reset = resp.headers.get("x-rate-limit-reset")
+            wait = float(reset) - self._now() if reset else 2.0**attempt
+            self._sleep(min(max(wait, 1.0), 60.0))
+        raise OktaError(f"Rate limited too many times: {url}")
+
+    def get_all(self, path: str, params: dict[str, str] | None = None) -> list[dict]:
+        """GET every page of a list endpoint and return all items."""
+        url = self.org_url + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        items: list[dict] = []
+        while url:
+            resp = self._get(url)
+            if resp.status >= 400:
+                raise OktaError(_error_message(resp, url))
+            page = json.loads(resp.body or b"[]")
+            if not isinstance(page, list):
+                raise OktaError(f"Expected a list from {url}, got {type(page).__name__}")
+            items.extend(page)
+            url = next_link(resp.headers.get("link"))
+        return items
+
+
+def _error_message(resp: Response, url: str) -> str:
+    try:
+        body = json.loads(resp.body)
+        summary = body.get("errorSummary") or body
+    except (ValueError, AttributeError):
+        summary = resp.body[:200].decode(errors="replace")
+    return f"Okta returned {resp.status} for {url}: {summary}"

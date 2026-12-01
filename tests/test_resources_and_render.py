@@ -1,0 +1,126 @@
+from fake_okta import ORG, SAMPLE_ORG, FakeOkta, client_for
+
+from okta_tf_import import cli
+from okta_tf_import.naming import Namer, slug
+from okta_tf_import.render import import_blocks, provider_block
+from okta_tf_import.resources import COLLECTORS, Found
+
+
+def collect(kind):
+    return COLLECTORS[kind](client_for(FakeOkta(SAMPLE_ORG)))
+
+
+def test_slug():
+    assert slug("IT - Admins") == "it_admins"
+    assert slug("Café Wi-Fi") == "cafe_wi_fi"
+    assert slug("2FA Users") == "_2fa_users"
+    assert slug("!!!") == "unnamed"
+
+
+def test_namer_dedupes_per_type():
+    n = Namer()
+    assert n.name("okta_group", "Engineering") == "engineering"
+    assert n.name("okta_group", "engineering") == "engineering_2"
+    assert n.name("okta_app_oauth", "Engineering") == "engineering"
+
+
+def test_groups_skip_builtin_and_app_groups():
+    found, skipped = collect("groups")
+    assert {f.import_id for f in found} == {"00g2", "00g3", "00g5"}
+    assert {s.label for s in skipped} == {"Everyone", "AD Domain Users"}
+
+
+def test_apps_map_sign_on_modes():
+    found, skipped = collect("apps")
+    assert {(f.tf_type, f.import_id) for f in found} == {
+        ("okta_app_oauth", "0oa2"),
+        ("okta_app_saml", "0oa3"),
+        ("okta_app_swa", "0oa4"),
+        ("okta_app_three_field", "0oa5"),
+        ("okta_app_bookmark", "0oa6"),
+    }
+    reasons = {s.label: s.reason for s in skipped}
+    assert reasons["Okta Admin Console"] == "built-in Okta app"
+    assert "WS_FEDERATION" in reasons["Microsoft Office 365"]
+
+
+def test_app_group_assignments_only_for_apps_with_groups():
+    found, _ = collect("app_group_assignments")
+    assert {f.import_id for f in found} == {"0oa2", "0oa3", "0oa6"}
+
+
+def test_policies_skip_system_defaults():
+    found, skipped = collect("policies")
+    assert {(f.tf_type, f.import_id) for f in found} == {
+        ("okta_policy_signon", "00p2"),
+        ("okta_policy_mfa", "00p4"),
+        ("okta_app_signon_policy", "rst1"),
+    }
+    assert len(skipped) == 2
+
+
+def test_zones_and_auth_servers():
+    zones, zskip = collect("network_zones")
+    assert [z.import_id for z in zones] == ["nzo2"] and len(zskip) == 1
+    servers, _ = collect("auth_servers")
+    assert {(s.tf_type, s.import_id) for s in servers} == {
+        ("okta_auth_server_default", "aus1"),
+        ("okta_auth_server", "aus2"),
+    }
+
+
+def test_import_blocks_are_sorted_named_and_escaped():
+    out = import_blocks(
+        [
+            Found("okta_group", "00g2", "Engineering"),
+            Found("okta_group", "00g5", "engineering"),
+            Found("okta_app_saml", "0oa3", 'Slack "Prod"'),
+        ]
+    )
+    assert out.index("okta_app_saml.slack_prod") < out.index("okta_group.engineering")
+    assert "to = okta_group.engineering\n" in out
+    assert "to = okta_group.engineering_2\n" in out
+    assert 'id = "0oa3"' in out
+
+
+def test_provider_block_splits_org_url():
+    out = provider_block("https://dev-123456.okta.com")
+    assert 'org_name = "dev-123456"' in out
+    assert 'base_url = "okta.com"' in out
+    assert "api_token" not in out  # token comes from the environment
+
+
+def test_cli_end_to_end(tmp_path, capsys):
+    out_file = tmp_path / "imports.tf"
+    prov_file = tmp_path / "provider.tf"
+    code = cli.main(
+        ["--org-url", ORG, "--out", str(out_file), "--provider-file", str(prov_file), "--exclude", "auth_servers"],
+        client=client_for(FakeOkta(SAMPLE_ORG)),
+    )
+    assert code == 0
+    text = out_file.read_text()
+    assert text.count("import {") == 3 + 1 + 5 + 3 + 3 + 1  # groups, rules, apps, assignments, policies, zones
+    assert "okta_auth_server" not in text
+    assert prov_file.exists()
+    err = capsys.readouterr().err
+    assert "skipped group 'Everyone'" in err
+
+
+def test_cli_rejects_unknown_kind(tmp_path):
+    try:
+        cli.main(["--org-url", ORG, "--include", "users"], client=client_for(FakeOkta(SAMPLE_ORG)))
+    except SystemExit as e:
+        assert "Unknown kind" in str(e)
+    else:
+        raise AssertionError("expected SystemExit")
+
+
+def test_cli_requires_token(monkeypatch, capsys):
+    monkeypatch.delenv("OKTA_API_TOKEN", raising=False)
+    assert cli.main(["--org-url", ORG]) == 2
+    assert "OKTA_API_TOKEN" in capsys.readouterr().err
+
+
+def test_label_with_newline_stays_one_comment_line():
+    out = import_blocks([Found("okta_group", "00g9", "Line one\nimport {")])
+    assert "# Line one import {\nimport {" in out

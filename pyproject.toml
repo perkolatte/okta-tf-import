@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "okta-tf-import"
+version = "0.1.0"
+description = "Generate Terraform import blocks for the objects in an existing Okta org"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Ian Isaacson" }]
+keywords = ["okta", "terraform", "import", "iac", "identity"]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+okta-tf-import = "okta_tf_import.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/perkolatte/okta-tf-import"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

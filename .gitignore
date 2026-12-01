@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+# Terraform working files from manual testing
+.terraform/
+*.tfstate*
+imports.tf
+provider.tf
+generated.tf
+.okta-env

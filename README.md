@@ -1,0 +1,93 @@
+# okta-tf-import
+
+Generate Terraform `import` blocks for the objects already in your Okta org, so you can bring an existing org under the [okta/okta](https://registry.terraform.io/providers/okta/okta/latest) provider without looking up every ID by hand.
+
+> **Status: early (v0.1).** Tested against a mocked Okta API. Real-org testing is in progress, so review the output before applying.
+
+## Why
+
+Terraform 1.5+ can generate configuration for existing resources, but it needs an `import` block with the right ID for every object. Okta has no discovery feature for this, so teams either copy IDs out of the Admin Console one by one or never move their org to code. `okta-tf-import` reads the org through the Okta API and writes those blocks for you.
+
+## What it imports
+
+| Kind | Terraform resources |
+|---|---|
+| `groups` | `okta_group` (Okta-mastered groups only) |
+| `group_rules` | `okta_group_rule` |
+| `apps` | `okta_app_oauth`, `okta_app_saml`, `okta_app_swa`, `okta_app_three_field`, `okta_app_auto_login`, `okta_app_bookmark`, `okta_app_basic_auth` |
+| `app_group_assignments` | `okta_app_group_assignments` (apps with at least one group) |
+| `policies` | `okta_policy_signon`, `okta_policy_password`, `okta_policy_mfa`, `okta_app_signon_policy` |
+| `network_zones` | `okta_network_zone` |
+| `auth_servers` | `okta_auth_server`, `okta_auth_server_default` |
+
+Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard, Browser Plugin), the Everyone group, groups pushed from AD/HR systems, system default policies and zones, and apps whose sign-on mode has no provider resource.
+
+## Quick start
+
+```sh
+pip install okta-tf-import          # once published; for now: pip install -e .
+
+export OKTA_API_TOKEN=...           # a read-only admin token is enough
+okta-tf-import --org-url https://your-org.okta.com --provider-file provider.tf
+
+terraform init
+terraform plan -generate-config-out=generated.tf
+```
+
+Review `generated.tf`, move what you want to keep into your configuration, then `terraform apply` to record the imports in state. Nothing in Okta changes during import.
+
+Options:
+
+```
+--out FILE             where to write import blocks (default imports.tf)
+--provider-file FILE   also write a provider block for the org
+--include KINDS        only these kinds, comma-separated (see --list-kinds)
+--exclude KINDS        skip these kinds
+--token-env NAME       environment variable with the token (default OKTA_API_TOKEN)
+```
+
+The token is only read from the environment, never from a flag, so it doesn't end up in your shell history.
+
+## Example output
+
+```hcl
+# Engineering
+import {
+  to = okta_group.engineering
+  id = "00g2"
+}
+
+# Slack
+import {
+  to = okta_app_saml.slack
+  id = "0oa3"
+}
+```
+
+Names come from Okta labels (`IT - Admins` becomes `it_admins`) and are de-duplicated per resource type.
+
+## How it works
+
+- Uses only the Python standard library.
+- Follows Okta's `Link: rel="next"` pagination.
+- On HTTP 429 it waits until `X-Rate-Limit-Reset`, then retries.
+
+## Roadmap
+
+- OAuth service-app auth (private key JWT) in addition to API tokens
+- Policy rules, authorization server scopes, claims and policies
+- Clean up generated HCL so the first plan is empty
+
+## Development
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+```
+
+Tests run against a fake Okta API (`tests/fake_okta.py`), so no org or token is needed.
+
+## License
+
+MIT
