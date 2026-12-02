@@ -107,6 +107,21 @@ SAMPLE_ORG: dict[str, list[dict]] = {
     ],
     "/api/v1/policies/rst1/mappings": [{"_links": {"application": {"href": ORG + "/api/v1/apps/0oa2"}}}],
     "/api/v1/policies/rst2/mappings": [{"_links": {"application": {"href": ORG + "/api/v1/apps/0oa1"}}}],
+    # Policy rules: Okta's own are `system`; admins add custom ones, even to default policies.
+    "/api/v1/policies/00p1/rules": [
+        {"id": "0pr10", "name": "Default Rule", "system": True},
+        {"id": "0pr11", "name": "Block outside office", "system": False},
+    ],
+    "/api/v1/policies/00p2/rules": [{"id": "0pr20", "name": "Contractors MFA", "system": False}],
+    "/api/v1/policies/00p3/rules": [{"id": "0pr30", "name": "Default Rule", "system": True}],
+    "/api/v1/policies/00p4/rules": [{"id": "0pr40", "name": "Enroll everyone", "system": False}],
+    "/api/v1/policies/rst0/rules": [{"id": "rul00", "name": "Catch-all Rule", "system": True}],
+    "/api/v1/policies/rst1/rules": [
+        {"id": "rul10", "name": "Catch-all Rule", "system": True},
+        {"id": "rul11", "name": "Engineers on managed devices", "system": False},
+    ],
+    "/api/v1/policies/rst2/rules": [{"id": "rul20", "name": "Admin App Policy", "system": False}],
+    "/api/v1/policies/rst3/rules": [{"id": "rul30", "name": "Password Expiry Rule", "system": False}],
     "/api/v1/zones": [
         {"id": "nzo1", "name": "LegacyIpZone", "system": True},
         {"id": "nzo2", "name": "Office IPs", "system": False},
@@ -115,4 +130,14 @@ SAMPLE_ORG: dict[str, list[dict]] = {
         {"id": "aus1", "name": "default"},
         {"id": "aus2", "name": "Internal APIs"},
     ],
+    "/api/v1/authorizationServers/aus1/scopes": [{"id": "scp1", "name": "openid", "system": True}],
+    "/api/v1/authorizationServers/aus2/scopes": [
+        {"id": "scp2", "name": "openid", "system": True},
+        {"id": "scp3", "name": "reports:read", "system": False},
+    ],
+    "/api/v1/authorizationServers/aus1/claims": [{"id": "ocl1", "name": "sub", "system": True}],
+    "/api/v1/authorizationServers/aus2/claims": [{"id": "ocl2", "name": "department", "system": False}],
+    "/api/v1/authorizationServers/aus1/policies": [],
+    "/api/v1/authorizationServers/aus2/policies": [{"id": "00pA", "name": "Service apps"}],
+    "/api/v1/authorizationServers/aus2/policies/00pA/rules": [{"id": "0prA", "name": "Client credentials"}],
 }

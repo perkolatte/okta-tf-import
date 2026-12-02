@@ -17,10 +17,14 @@ Terraform 1.5+ can generate configuration for existing resources, but it needs a
 | `apps` | `okta_app_oauth`, `okta_app_saml`, `okta_app_swa`, `okta_app_three_field`, `okta_app_auto_login`, `okta_app_bookmark`, `okta_app_basic_auth` |
 | `app_group_assignments` | `okta_app_group_assignments` (apps with at least one group) |
 | `policies` | `okta_policy_signon`, `okta_policy_password`, `okta_policy_mfa`, `okta_app_signon_policy` |
+| `policy_rules` | `okta_policy_rule_signon`, `okta_policy_rule_password`, `okta_policy_rule_mfa`, `okta_app_signon_policy_rule` (custom rules, including ones added to Okta's default policies) |
 | `network_zones` | `okta_network_zone` |
 | `auth_servers` | `okta_auth_server`, `okta_auth_server_default` |
+| `auth_server_scopes` | `okta_auth_server_scope` (custom scopes) |
+| `auth_server_claims` | `okta_auth_server_claim` (custom claims) |
+| `auth_server_policies` | `okta_auth_server_policy`, `okta_auth_server_policy_rule` |
 
-Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard, Browser Plugin), the Everyone group, groups pushed from AD/HR systems, system default policies and zones, and apps whose sign-on mode has no provider resource.
+Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard, Workflows, ...) and their sign-in policies, the Everyone and Okta Administrators groups, groups pushed from AD/HR systems, system default policies, rules, zones, scopes and claims, and apps whose sign-on mode has no provider resource.
 
 ## Quick start
 
@@ -68,10 +72,10 @@ Names come from Okta labels (`IT - Admins` becomes `it_admins`) and are de-dupli
 
 ## Tested
 
-Against a fresh Okta Integrator Free Plan org with 12 objects created by Terraform (3 groups, a group rule, OIDC/SAML/bookmark apps, app group assignments, a network zone, a global session policy, an app sign-in policy, a custom authorization server):
+Against a fresh Okta Integrator Free Plan org with 20 objects created by Terraform: 3 groups, a group rule, OIDC/SAML/bookmark apps, app group assignments, a network zone, a global session policy and an app sign-in policy with custom rules, custom rules on the default sign-on and password policies, and a custom authorization server with a scope, a claim, a policy and a rule.
 
-- okta-tf-import found all 12, plus the org's default authorization server, and skipped 22 Okta-owned objects with reasons.
-- `terraform plan -generate-config-out` imported all 13 without errors.
+- okta-tf-import found all 20, plus the org's default authorization server, and skipped every Okta-owned object with a reason.
+- `terraform plan -generate-config-out` imported all 21 without errors.
 - After `terraform apply`, a second `terraform plan` showed no changes.
 
 One known quirk: on `okta_app_oauth`, the first plan sets four provider defaults that the provider doesn't read back on import (`omit_secret`, `refresh_token_leeway`, `refresh_token_rotation`, `skip_authentication_policy`). Applying that change is harmless; the plan after it is empty.
@@ -85,7 +89,6 @@ One known quirk: on `okta_app_oauth`, the first plan sets four provider defaults
 ## Roadmap
 
 - OAuth service-app auth (private key JWT) in addition to API tokens
-- Policy rules, authorization server scopes, claims and policies
 - Clean up generated HCL so the first plan is empty
 
 ## Development

@@ -65,6 +65,33 @@ def test_policies_skip_system_defaults():
     assert len(skipped) == 5
 
 
+def test_policy_rules_keep_custom_rules_even_on_default_policies():
+    found, skipped = collect("policy_rules")
+    assert {(f.tf_type, f.import_id) for f in found} == {
+        ("okta_policy_rule_signon", "00p1/0pr11"),  # custom rule on the default policy
+        ("okta_policy_rule_signon", "00p2/0pr20"),
+        ("okta_policy_rule_mfa", "00p4/0pr40"),
+        ("okta_app_signon_policy_rule", "rst1/rul11"),
+    }
+    reasons = {s.label: s.reason for s in skipped}
+    assert reasons["Default Policy - Default Rule"] == "system default rule"
+    assert reasons["Okta Admin Console - Admin App Policy"] == "rule on an Okta-managed policy"
+    assert reasons["Okta Account Management Policy - Password Expiry Rule"] == "rule on an Okta-managed policy"
+
+
+def test_auth_server_children():
+    scopes, sskip = collect("auth_server_scopes")
+    assert [(s.tf_type, s.import_id) for s in scopes] == [("okta_auth_server_scope", "aus2/scp3")]
+    assert len(sskip) == 2
+    claims, _ = collect("auth_server_claims")
+    assert [c.import_id for c in claims] == ["aus2/ocl2"]
+    pols, _ = collect("auth_server_policies")
+    assert {(p.tf_type, p.import_id) for p in pols} == {
+        ("okta_auth_server_policy", "aus2/00pA"),
+        ("okta_auth_server_policy_rule", "aus2/00pA/0prA"),
+    }
+
+
 def test_zones_and_auth_servers():
     zones, zskip = collect("network_zones")
     assert [z.import_id for z in zones] == ["nzo2"] and len(zskip) == 1
@@ -100,7 +127,16 @@ def test_cli_end_to_end(tmp_path, capsys):
     out_file = tmp_path / "imports.tf"
     prov_file = tmp_path / "provider.tf"
     code = cli.main(
-        ["--org-url", ORG, "--out", str(out_file), "--provider-file", str(prov_file), "--exclude", "auth_servers"],
+        [
+            "--org-url",
+            ORG,
+            "--out",
+            str(out_file),
+            "--provider-file",
+            str(prov_file),
+            "--exclude",
+            "auth_servers,policy_rules,auth_server_scopes,auth_server_claims,auth_server_policies",
+        ],
         client=client_for(FakeOkta(SAMPLE_ORG)),
     )
     assert code == 0

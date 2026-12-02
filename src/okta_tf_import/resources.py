@@ -128,22 +128,58 @@ def _okta_managed_access_policy(client: OktaClient, policy: dict, built_in_app_i
     return None
 
 
-def policies(client: OktaClient) -> Result:
-    found, skipped = [], []
+RULE_TYPES = {
+    "OKTA_SIGN_ON": "okta_policy_rule_signon",
+    "PASSWORD": "okta_policy_rule_password",
+    "MFA_ENROLL": "okta_policy_rule_mfa",
+    "ACCESS_POLICY": "okta_app_signon_policy_rule",
+}
+
+
+def _classified_policies(client: OktaClient) -> list[tuple[str, dict, str | None]]:
+    """Every policy of the supported types as (okta_type, policy, skip reason or None)."""
+    out = []
     built_in_app_ids = {a["id"] for a in client.get_all("/api/v1/apps") if is_built_in_app(a)}
     for okta_type, tf_type in POLICY_TYPES.items():
         for p in client.get_all("/api/v1/policies", {"type": okta_type}):
-            name = p.get("name", p["id"])
+            reason = None
             if p.get("system"):
                 reason = f"system default {okta_type} policy (use {tf_type}_default-style resources)"
-                skipped.append(Skipped("policy", name, reason))
-                continue
-            if okta_type == "ACCESS_POLICY":
+            elif okta_type == "ACCESS_POLICY":
                 reason = _okta_managed_access_policy(client, p, built_in_app_ids)
-                if reason:
-                    skipped.append(Skipped("policy", name, reason))
-                    continue
-            found.append(Found(tf_type, p["id"], name))
+            out.append((okta_type, p, reason))
+    return out
+
+
+def policies(client: OktaClient) -> Result:
+    found, skipped = [], []
+    for okta_type, p, reason in _classified_policies(client):
+        name = p.get("name", p["id"])
+        if reason:
+            skipped.append(Skipped("policy", name, reason))
+        else:
+            found.append(Found(POLICY_TYPES[okta_type], p["id"], name))
+    return found, skipped
+
+
+def policy_rules(client: OktaClient) -> Result:
+    """Custom rules, including ones admins add to Okta's default policies.
+
+    Rules Okta creates (Default Rule, Catch-all Rule) are marked `system` and
+    skipped, as are all rules on Okta's own app sign-in policies.
+    """
+    found, skipped = [], []
+    for okta_type, p, reason in _classified_policies(client):
+        policy_name = p.get("name", p["id"])
+        okta_managed = reason is not None and not p.get("system")
+        for r in client.get_all(f"/api/v1/policies/{p['id']}/rules"):
+            label = f"{policy_name} - {r.get('name', r['id'])}"
+            if okta_managed:
+                skipped.append(Skipped("policy rule", label, "rule on an Okta-managed policy"))
+            elif r.get("system"):
+                skipped.append(Skipped("policy rule", label, "system default rule"))
+            else:
+                found.append(Found(RULE_TYPES[okta_type], f"{p['id']}/{r['id']}", label))
     return found, skipped
 
 
@@ -168,6 +204,45 @@ def auth_servers(client: OktaClient) -> Result:
     return found, []
 
 
+def _auth_server_children(client: OktaClient, child: str, tf_type: str, kind: str) -> Result:
+    found, skipped = [], []
+    for server in client.get_all("/api/v1/authorizationServers"):
+        for c in client.get_all(f"/api/v1/authorizationServers/{server['id']}/{child}"):
+            label = f"{server.get('name', server['id'])} - {c.get('name', c['id'])}"
+            if c.get("system"):
+                skipped.append(Skipped(kind, label, f"built-in {kind}"))
+                continue
+            found.append(Found(tf_type, f"{server['id']}/{c['id']}", label))
+    return found, skipped
+
+
+def auth_server_scopes(client: OktaClient) -> Result:
+    return _auth_server_children(client, "scopes", "okta_auth_server_scope", "scope")
+
+
+def auth_server_claims(client: OktaClient) -> Result:
+    return _auth_server_children(client, "claims", "okta_auth_server_claim", "claim")
+
+
+def auth_server_policies(client: OktaClient) -> Result:
+    """Access policies on authorization servers, and their rules."""
+    found, skipped = [], []
+    for server in client.get_all("/api/v1/authorizationServers"):
+        sid, sname = server["id"], server.get("name", server["id"])
+        for p in client.get_all(f"/api/v1/authorizationServers/{sid}/policies"):
+            plabel = f"{sname} - {p.get('name', p['id'])}"
+            found.append(Found("okta_auth_server_policy", f"{sid}/{p['id']}", plabel))
+            for r in client.get_all(f"/api/v1/authorizationServers/{sid}/policies/{p['id']}/rules"):
+                found.append(
+                    Found(
+                        "okta_auth_server_policy_rule",
+                        f"{sid}/{p['id']}/{r['id']}",
+                        f"{plabel} - {r.get('name', r['id'])}",
+                    )
+                )
+    return found, skipped
+
+
 # Order matters only for output readability.
 COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "groups": groups,
@@ -175,6 +250,10 @@ COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "apps": apps,
     "app_group_assignments": app_group_assignments,
     "policies": policies,
+    "policy_rules": policy_rules,
     "network_zones": network_zones,
     "auth_servers": auth_servers,
+    "auth_server_scopes": auth_server_scopes,
+    "auth_server_claims": auth_server_claims,
+    "auth_server_policies": auth_server_policies,
 }
