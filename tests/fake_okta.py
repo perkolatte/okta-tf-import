@@ -68,8 +68,32 @@ SAMPLE_ORG: dict[str, list[dict]] = {
         {"id": "00g5", "type": "OKTA_GROUP", "profile": {"name": "engineering"}},
     ],
     "/api/v1/groups/rules": [
-        {"id": "0pr1", "name": "Engineering by department"},
+        {
+            "id": "0pr1",
+            "name": "Engineering by department",
+            "actions": {"assignUserToGroups": {"groupIds": ["00g2"]}},
+        },
     ],
+    "/api/v1/groups/00g2/users": [{"id": "00u1"}],  # filled by the group rule
+    "/api/v1/groups/00g3/users": [{"id": "00u1"}, {"id": "00u2"}],
+    "/api/v1/groups/00g5/users": [],
+    "/api/v1/users": [
+        {"id": "00u1", "status": "ACTIVE", "profile": {"login": "ada@example.com"}},
+        {"id": "00u2", "status": "STAGED", "profile": {"login": "grace@example.com"}},
+    ],
+    "/api/v1/authenticators": [
+        {"id": "aut1", "key": "okta_password", "name": "Password"},
+        {"id": "aut2", "key": "okta_verify", "name": "Okta Verify"},
+    ],
+    "/api/v1/idps": [
+        {"id": "0oa10", "type": "OIDC", "name": "Partner OIDC", "protocol": {"type": "OIDC"}},
+        {"id": "0oa11", "type": "SAML2", "name": "Partner SAML", "protocol": {"type": "SAML2"}},
+        {"id": "0oa12", "type": "GOOGLE", "name": "Google", "protocol": {"type": "OIDC"}},
+        {"id": "0oa13", "type": "FACEBOOK", "name": "Facebook", "protocol": {"type": "OAUTH2"}},
+        {"id": "0oa14", "type": "X509", "name": "Smart Card", "protocol": {"type": "MTLS"}},
+        {"id": "0oa15", "type": "IDV_PERSONA", "name": "Persona", "protocol": {"type": "OIDC"}},
+    ],
+    "/api/v1/idps/credentials/keys": [{"kid": "key-1"}],
     "/api/v1/apps": [
         {"id": "0oa1", "name": "saasure", "label": "Okta Admin Console", "signOnMode": "OPENID_CONNECT"},
         {"id": "0oa2", "name": "oidc_client", "label": "Internal Portal", "signOnMode": "OPENID_CONNECT"},

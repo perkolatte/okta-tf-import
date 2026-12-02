@@ -135,7 +135,8 @@ def test_cli_end_to_end(tmp_path, capsys):
             "--provider-file",
             str(prov_file),
             "--exclude",
-            "auth_servers,policy_rules,auth_server_scopes,auth_server_claims,auth_server_policies",
+            "auth_servers,policy_rules,auth_server_scopes,auth_server_claims,auth_server_policies,"
+            "authenticators,identity_providers",
         ],
         client=client_for(FakeOkta(SAMPLE_ORG)),
     )
@@ -150,7 +151,7 @@ def test_cli_end_to_end(tmp_path, capsys):
 
 def test_cli_rejects_unknown_kind(tmp_path):
     try:
-        cli.main(["--org-url", ORG, "--include", "users"], client=client_for(FakeOkta(SAMPLE_ORG)))
+        cli.main(["--org-url", ORG, "--include", "devices"], client=client_for(FakeOkta(SAMPLE_ORG)))
     except SystemExit as e:
         assert "Unknown kind" in str(e)
     else:
@@ -178,3 +179,50 @@ def test_read_only_admin_cannot_see_built_in_apps_but_policies_are_still_skipped
     found, skipped = COLLECTORS["policies"](client_for(fake))
     assert "rst2" not in {f.import_id for f in found}
     assert {s.label: s.reason for s in skipped}["Okta Admin Console"] == "sign-in policy for a built-in Okta app"
+
+
+def test_users_and_memberships():
+    users, _ = collect("users")
+    assert [(u.tf_type, u.import_id, u.label) for u in users] == [
+        ("okta_user", "00u1", "ada@example.com"),
+        ("okta_user", "00u2", "grace@example.com"),
+    ]
+    found, skipped = collect("group_memberships")
+    # 00g2 is filled by a group rule, 00g5 is empty, Everyone/AD groups aren't Okta groups.
+    assert [(f.tf_type, f.import_id) for f in found] == [("okta_group_memberships", "00g3/true")]
+    assert [(s.label, s.reason) for s in skipped] == [
+        ("Engineering", "members are assigned by group rule 'Engineering by department'")
+    ]
+
+
+def test_authenticators_and_identity_providers():
+    auths, _ = collect("authenticators")
+    assert {a.import_id for a in auths} == {"aut1", "aut2"}
+    found, skipped = collect("identity_providers")
+    assert {(f.tf_type, f.import_id) for f in found} == {
+        ("okta_idp_oidc", "0oa10"),
+        ("okta_idp_saml", "0oa11"),
+        ("okta_idp_social", "0oa12"),
+        ("okta_idp_social", "0oa13"),
+        ("okta_idp_saml_key", "key-1"),
+    }
+    assert {s.label for s in skipped} == {"Smart Card", "Persona"}
+
+
+def test_users_and_memberships_are_opt_in(tmp_path, capsys):
+    out_file = tmp_path / "imports.tf"
+    assert cli.main(["--org-url", ORG, "--out", str(out_file)], client=client_for(FakeOkta(SAMPLE_ORG))) == 0
+    text = out_file.read_text()
+    assert "okta_user." not in text and "okta_group_memberships." not in text
+    assert "okta_authenticator." in text and "okta_idp_saml." in text
+    assert cli.main(["--list-kinds"]) == 0
+    assert "users (only with --include)" in capsys.readouterr().out
+    assert (
+        cli.main(
+            ["--org-url", ORG, "--out", str(out_file), "--include", "users,group_memberships"],
+            client=client_for(FakeOkta(SAMPLE_ORG)),
+        )
+        == 0
+    )
+    text = out_file.read_text()
+    assert text.count("okta_user.") == 2 and 'id = "00g3/true"' in text

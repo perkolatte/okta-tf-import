@@ -255,6 +255,80 @@ def auth_server_policies(client: OktaClient) -> Result:
     return found, skipped
 
 
+def users(client: OktaClient) -> Result:
+    """Every user except deprovisioned ones (Okta leaves those out of /users)."""
+    found = [
+        Found("okta_user", u["id"], u.get("profile", {}).get("login") or u["id"])
+        for u in client.get_all("/api/v1/users")
+    ]
+    return found, []
+
+
+def _rule_managed_groups(client: OktaClient) -> dict[str, str]:
+    """Group ID -> name of a group rule that assigns users to it."""
+    out = {}
+    for r in client.get_all("/api/v1/groups/rules"):
+        for gid in r.get("actions", {}).get("assignUserToGroups", {}).get("groupIds", []):
+            out.setdefault(gid, r.get("name", r["id"]))
+    return out
+
+
+def group_memberships(client: OktaClient) -> Result:
+    """One okta_group_memberships per Okta group with members, tracking all of them.
+
+    Groups that a group rule fills are skipped: Terraform and the rule would
+    both try to own the member list.
+    """
+    found, skipped = [], []
+    ruled = _rule_managed_groups(client)
+    for g in client.get_all("/api/v1/groups"):
+        if g.get("type") != "OKTA_GROUP":
+            continue
+        name = g.get("profile", {}).get("name", g["id"])
+        if g["id"] in ruled:
+            skipped.append(Skipped("group memberships", name, f"members are assigned by group rule {ruled[g['id']]!r}"))
+            continue
+        if client.get_all(f"/api/v1/groups/{g['id']}/users", {"limit": "1"}):
+            # "/true" imports every current member and sets track_all_users.
+            found.append(Found("okta_group_memberships", f"{g['id']}/true", name))
+    return found, skipped
+
+
+def authenticators(client: OktaClient) -> Result:
+    """Authenticators always exist; Terraform manages their settings and status."""
+    return [
+        Found("okta_authenticator", a["id"], a.get("name", a["id"])) for a in client.get_all("/api/v1/authenticators")
+    ], []
+
+
+def _idp_type(idp: dict) -> str | None:
+    kind = idp.get("type", "")
+    if kind == "OIDC":
+        return "okta_idp_oidc"
+    if kind == "SAML2":
+        return "okta_idp_saml"
+    # Social IdPs (Google, Microsoft, Apple, ...) sign in over OAuth 2.0 / OIDC.
+    # Identity verification vendors (IDV_*) also use OIDC but aren't social IdPs.
+    if idp.get("protocol", {}).get("type") in ("OAUTH2", "OIDC") and not kind.startswith("IDV_"):
+        return "okta_idp_social"
+    return None
+
+
+def identity_providers(client: OktaClient) -> Result:
+    """External IdPs, plus the signing certificates SAML IdPs use."""
+    found, skipped = [], []
+    for idp in client.get_all("/api/v1/idps"):
+        name = idp.get("name", idp["id"])
+        tf_type = _idp_type(idp)
+        if tf_type is None:
+            skipped.append(Skipped("identity provider", name, f"type {idp.get('type')} has no provider resource"))
+            continue
+        found.append(Found(tf_type, idp["id"], name))
+    for key in client.get_all("/api/v1/idps/credentials/keys"):
+        found.append(Found("okta_idp_saml_key", key["kid"], f"IdP signing key {key['kid']}"))
+    return found, skipped
+
+
 # Order matters only for output readability.
 COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "groups": groups,
@@ -268,4 +342,12 @@ COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "auth_server_scopes": auth_server_scopes,
     "auth_server_claims": auth_server_claims,
     "auth_server_policies": auth_server_policies,
+    "authenticators": authenticators,
+    "identity_providers": identity_providers,
+    "users": users,
+    "group_memberships": group_memberships,
 }
+
+# Left out unless named in --include: large orgs have thousands of users, and
+# many teams keep users and memberships out of Terraform on purpose.
+OPT_IN = {"users", "group_memberships"}

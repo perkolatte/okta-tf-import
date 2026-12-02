@@ -2,7 +2,7 @@
 
 Generate Terraform `import` blocks for the objects already in your Okta org, so you can bring an existing org under the [okta/okta](https://registry.terraform.io/providers/okta/okta/latest) provider without looking up every ID by hand.
 
-> **Status: early (v0.1).** Tested end to end against a real Okta org (see [Tested](#tested)). Review the output before applying.
+> **Status: early (v0.3).** Tested end to end against a real Okta org (see [Tested](#tested)). Review the output before applying.
 
 ## Why
 
@@ -23,8 +23,14 @@ Terraform 1.5+ can generate configuration for existing resources, but it needs a
 | `auth_server_scopes` | `okta_auth_server_scope` (custom scopes) |
 | `auth_server_claims` | `okta_auth_server_claim` (custom claims) |
 | `auth_server_policies` | `okta_auth_server_policy`, `okta_auth_server_policy_rule` |
+| `authenticators` | `okta_authenticator` |
+| `identity_providers` | `okta_idp_oidc`, `okta_idp_saml`, `okta_idp_social`, `okta_idp_saml_key` |
+| `users` (only with `--include`) | `okta_user` |
+| `group_memberships` (only with `--include`) | `okta_group_memberships` (all current members, `track_all_users`) |
 
-Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard, Workflows, ...) and their sign-in policies, the Everyone and Okta Administrators groups, groups pushed from AD/HR systems, system default policies, rules, zones, scopes and claims, and apps whose sign-on mode has no provider resource.
+`users` and `group_memberships` are left out unless you name them in `--include`: large orgs have thousands of users, and many teams keep people out of Terraform on purpose. Groups filled by a group rule are skipped for `group_memberships`, so Terraform and the rule don't fight over the member list.
+
+Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard, Workflows, ...) and their sign-in policies, the Everyone and Okta Administrators groups, groups pushed from AD/HR systems, system default policies, rules, zones, scopes and claims, apps whose sign-on mode has no provider resource, and identity providers with no provider resource (smart card, identity verification vendors).
 
 ## Quick start
 
@@ -45,7 +51,8 @@ Options:
 ```
 --out FILE             where to write import blocks (default imports.tf)
 --provider-file FILE   also write a provider block for the org
---include KINDS        only these kinds, comma-separated (see --list-kinds)
+--include KINDS        only these kinds, comma-separated (see --list-kinds);
+                       users and group_memberships are only read when named here
 --exclude KINDS        skip these kinds
 --token-env NAME       environment variable with the token (default OKTA_API_TOKEN)
 ```
@@ -67,7 +74,7 @@ Set up the app in Okta:
 
 1. Create an **API Services** app, set client authentication to **Public key / Private key**, and add your public key.
 2. Turn off **Require DPoP header in token requests** (not supported yet).
-3. Grant these Okta API scopes: `okta.groups.read`, `okta.apps.read`, `okta.policies.read`, `okta.networkZones.read`, `okta.authorizationServers.read`.
+3. Grant these Okta API scopes: `okta.groups.read`, `okta.apps.read`, `okta.policies.read`, `okta.networkZones.read`, `okta.authorizationServers.read`, `okta.authenticators.read`, `okta.idps.read`, `okta.users.read`.
 4. Assign the app the **Read-Only Administrator** role.
 
 A read-only admin can't see Okta's built-in apps (Okta returns 403). okta-tf-import treats a policy whose apps are all hidden this way as Okta-owned, so the output matches a super admin token run.
@@ -92,14 +99,27 @@ Names come from Okta labels (`IT - Admins` becomes `it_admins`) and are de-dupli
 
 ## Tested
 
-Against a fresh Okta Integrator Free Plan org with 20 objects created by Terraform: 3 groups, a group rule, OIDC/SAML/bookmark apps, app group assignments, a network zone, a global session policy and an app sign-in policy with custom rules, custom rules on the default sign-on and password policies, and a custom authorization server with a scope, a claim, a policy and a rule.
+Against a fresh Okta Integrator Free Plan org with objects created by Terraform: 3 groups, a group rule, OIDC/SAML/bookmark apps, app group assignments, a network zone, a global session policy and an app sign-in policy with custom rules, custom rules on the default sign-on and password policies, a custom authorization server with a scope, a claim, a policy and a rule, OIDC, SAML and Google identity providers with a SAML signing key, 2 users and a group's memberships.
 
-- okta-tf-import found all 20, plus the org's default authorization server, and skipped every Okta-owned object with a reason.
-- `terraform plan -generate-config-out` imported all 21 without errors.
-- After `terraform apply`, a second `terraform plan` showed no changes.
+- With every kind included, okta-tf-import wrote 36 import blocks (including the org's default authorization server, its 6 authenticators and the admin user) and skipped every Okta-owned object with a reason.
+- `terraform plan -generate-config-out` imported all 36. After the steps under [After generating config](#after-generating-config) and one `terraform apply`, a second `terraform plan` showed no changes.
 - Running with a Read-Only Administrator OAuth service app produced the same import blocks as a super admin API token.
 
-One known quirk: on `okta_app_oauth`, the first plan sets provider defaults that the provider doesn't read back on import (`omit_secret`, `refresh_token_leeway`, `refresh_token_rotation`, `skip_authentication_policy`). Applying that change is harmless; the plan after it is empty. The provider fix is in review: [okta/terraform-provider-okta#3050](https://github.com/okta/terraform-provider-okta/pull/3050). With it, the first plan is empty.
+## After generating config
+
+Some values can't be read back from Okta, and some provider defaults aren't set on import. Check these before you apply:
+
+- **Identity provider secrets.** `okta_idp_oidc` and `okta_idp_social` need `client_secret` (or `client_secret_wo`), which the generated config leaves empty. `okta_idp_oidc` fails to plan without it. `okta_idp_social` plans, but Okta rejects the apply ("clientSecret cannot be left blank"), so nothing is changed.
+- **`okta_authenticator`.** The first plan sets `legacy_ignore_name`, `provider_hostname` and `provider_user_name_template` to their defaults. For built-in authenticators the provider doesn't send these to Okta, so this only updates state. But the update call itself fails for an inactive Phone authenticator in an org without a telephony provider. Add this to each `okta_authenticator` block until the provider sets the defaults on import:
+
+  ```hcl
+  lifecycle {
+    ignore_changes = [legacy_ignore_name, provider_hostname, provider_user_name_template]
+  }
+  ```
+
+- **`okta_app_oauth`.** The first plan sets `omit_secret`, `refresh_token_leeway`, `refresh_token_rotation` and `skip_authentication_policy`. Applying that is harmless, and the plan after it is empty. The provider fix is in review: [okta/terraform-provider-okta#3050](https://github.com/okta/terraform-provider-okta/pull/3050).
+- **`okta_idp_saml`, `okta_idp_oidc`, `okta_idp_social`.** The first plan may set `issuer_mode`, `status` or `protocol_type` to the values Okta already has. Applying that is harmless.
 
 ## How it works
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from . import __version__
 from .client import OktaClient, OktaError
 from .render import import_blocks, provider_block
-from .resources import COLLECTORS, Found, Skipped
+from .resources import COLLECTORS, OPT_IN, Found, Skipped
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -31,7 +31,10 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--scopes", help="space-separated OAuth scopes (default: the read-only scopes this tool needs)")
     p.add_argument("--out", default="imports.tf", help="file to write import blocks to (default: imports.tf)")
     p.add_argument("--provider-file", help="also write a provider config to this file, e.g. provider.tf")
-    p.add_argument("--include", help="comma-separated resource kinds to include (see --list-kinds)")
+    p.add_argument(
+        "--include",
+        help="comma-separated resource kinds to include (see --list-kinds); users and group_memberships need this",
+    )
     p.add_argument("--exclude", help="comma-separated resource kinds to skip")
     p.add_argument("--list-kinds", action="store_true", help="print the resource kinds and exit")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -42,7 +45,7 @@ def _kinds(include: str | None, exclude: str | None) -> list[str]:
     def split(value: str | None) -> list[str]:
         return [k.strip() for k in value.split(",") if k.strip()] if value else []
 
-    chosen = split(include) or list(COLLECTORS)
+    chosen = split(include) or [k for k in COLLECTORS if k not in OPT_IN]
     unknown = [k for k in chosen + split(exclude) if k not in COLLECTORS]
     if unknown:
         raise SystemExit(f"Unknown kind(s): {', '.join(unknown)}. Valid: {', '.join(COLLECTORS)}")
@@ -81,7 +84,7 @@ def _client_from_args(args: argparse.Namespace) -> OktaClient | None:
 def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) -> int:
     args = parse_args(argv)
     if args.list_kinds:
-        print("\n".join(COLLECTORS))
+        print("\n".join(f"{k} (only with --include)" if k in OPT_IN else k for k in COLLECTORS))
         return 0
     if not args.org_url:
         print("error: --org-url is required", file=sys.stderr)

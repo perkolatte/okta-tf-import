@@ -28,6 +28,9 @@ DEFAULT_SCOPES = (
     "okta.policies.read",
     "okta.networkZones.read",
     "okta.authorizationServers.read",
+    "okta.authenticators.read",
+    "okta.idps.read",
+    "okta.users.read",
 )
 
 # (url, form fields) -> (status, parsed JSON body)
