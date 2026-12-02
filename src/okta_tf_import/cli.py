@@ -18,10 +18,17 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="okta-tf-import",
         description="Generate Terraform import blocks for the objects in an Okta org.",
-        epilog="The API token is read from the environment (default OKTA_API_TOKEN), never from a flag.",
+        epilog=(
+            "Auth: an SSWS API token read from the environment (default OKTA_API_TOKEN, never a flag), "
+            "or an OAuth service app with --client-id and --private-key-file (needs the [oauth] extra)."
+        ),
     )
     p.add_argument("--org-url", required=False, help="e.g. https://dev-123456.okta.com")
     p.add_argument("--token-env", default="OKTA_API_TOKEN", help="environment variable holding the API token")
+    p.add_argument("--client-id", help="OAuth service app client ID (use instead of an API token)")
+    p.add_argument("--private-key-file", help="PEM private key for the service app (private_key_jwt)")
+    p.add_argument("--key-id", help="key ID (kid) of the service app's public key, if it has more than one")
+    p.add_argument("--scopes", help="space-separated OAuth scopes (default: the read-only scopes this tool needs)")
     p.add_argument("--out", default="imports.tf", help="file to write import blocks to (default: imports.tf)")
     p.add_argument("--provider-file", help="also write a provider config to this file, e.g. provider.tf")
     p.add_argument("--include", help="comma-separated resource kinds to include (see --list-kinds)")
@@ -53,6 +60,24 @@ def run(client: OktaClient, kinds: list[str]) -> tuple[list[Found], list[Skipped
     return found, skipped
 
 
+def _client_from_args(args: argparse.Namespace) -> OktaClient | None:
+    if args.client_id or args.private_key_file:
+        if not (args.client_id and args.private_key_file):
+            raise OktaError("--client-id and --private-key-file go together")
+        from .oauth import DEFAULT_SCOPES, PrivateKeyJWTAuth
+
+        auth = PrivateKeyJWTAuth(
+            args.org_url,
+            args.client_id,
+            Path(args.private_key_file).read_bytes(),
+            scopes=args.scopes.split() if args.scopes else DEFAULT_SCOPES,
+            key_id=args.key_id,
+        )
+        return OktaClient(args.org_url, auth=auth)
+    token = os.environ.get(args.token_env)
+    return OktaClient(args.org_url, token) if token else None
+
+
 def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) -> int:
     args = parse_args(argv)
     if args.list_kinds:
@@ -62,11 +87,18 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
         print("error: --org-url is required", file=sys.stderr)
         return 2
     if client is None:
-        token = os.environ.get(args.token_env)
-        if not token:
-            print(f"error: set the {args.token_env} environment variable to an Okta API token", file=sys.stderr)
+        try:
+            client = _client_from_args(args)
+        except (OSError, OktaError) as e:
+            print(f"error: {e}", file=sys.stderr)
             return 2
-        client = OktaClient(args.org_url, token)
+        if client is None:
+            print(
+                f"error: set the {args.token_env} environment variable to an Okta API token, "
+                "or pass --client-id and --private-key-file",
+                file=sys.stderr,
+            )
+            return 2
 
     print(f"Reading {args.org_url} ...", file=sys.stderr)
     try:

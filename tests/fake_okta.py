@@ -19,6 +19,7 @@ class FakeOkta:
         self.page_size = page_size
         self.rate_limit_next = 0  # number of upcoming calls that return 429
         self.calls: list[str] = []
+        self.forbidden: set[str] = set()  # paths that return 403
 
     def __call__(self, url: str, headers: dict[str, str]) -> Response:
         self.calls.append(url)
@@ -32,10 +33,14 @@ class FakeOkta:
         after = int(query.pop("after", 0))
         query.pop("limit", None)
         key = parsed.path + ("?" + urlencode(sorted(query.items())) if query else "")
+        if key in self.forbidden:
+            return Response(403, {}, b'{"errorSummary": "You do not have permission to perform the requested action"}')
         if key not in self.data:
             return Response(404, {}, json.dumps({"errorSummary": f"Not found: {key}"}).encode())
 
         items = self.data[key]
+        if isinstance(items, dict):  # a single object, e.g. /api/v1/apps/{id}
+            return Response(200, {}, json.dumps(items).encode())
         page = items[after : after + self.page_size]
         headers_out: dict[str, str] = {}
         if after + self.page_size < len(items):

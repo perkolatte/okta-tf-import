@@ -166,3 +166,15 @@ def test_cli_requires_token(monkeypatch, capsys):
 def test_label_with_newline_stays_one_comment_line():
     out = import_blocks([Found("okta_group", "00g9", "Line one\nimport {")])
     assert "# Line one import {\nimport {" in out
+
+
+def test_read_only_admin_cannot_see_built_in_apps_but_policies_are_still_skipped():
+    """Real-org behavior: a READ_ONLY_ADMIN service app gets no built-in apps in
+    /api/v1/apps and a 403 for each one, yet their sign-in policies are listed."""
+    data = dict(SAMPLE_ORG)
+    data["/api/v1/apps"] = [a for a in SAMPLE_ORG["/api/v1/apps"] if a["id"] != "0oa1"]
+    fake = FakeOkta(data)
+    fake.forbidden.add("/api/v1/apps/0oa1")
+    found, skipped = COLLECTORS["policies"](client_for(fake))
+    assert "rst2" not in {f.import_id for f in found}
+    assert {s.label: s.reason for s in skipped}["Okta Admin Console"] == "sign-in policy for a built-in Okta app"

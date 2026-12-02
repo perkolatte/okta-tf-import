@@ -52,6 +52,26 @@ Options:
 
 The token is only read from the environment, never from a flag, so it doesn't end up in your shell history.
 
+### OAuth service app (recommended by Okta)
+
+Instead of an API token, you can use an API service app with `private_key_jwt`. Access is limited to the scopes you grant, and each access token expires after an hour.
+
+```sh
+pip install "okta-tf-import[oauth]"     # adds the cryptography package for RS256 signing
+
+okta-tf-import --org-url https://your-org.okta.com \
+  --client-id 0oa... --private-key-file reader.pem --key-id my-key
+```
+
+Set up the app in Okta:
+
+1. Create an **API Services** app, set client authentication to **Public key / Private key**, and add your public key.
+2. Turn off **Require DPoP header in token requests** (not supported yet).
+3. Grant these Okta API scopes: `okta.groups.read`, `okta.apps.read`, `okta.policies.read`, `okta.networkZones.read`, `okta.authorizationServers.read`.
+4. Assign the app the **Read-Only Administrator** role.
+
+A read-only admin can't see Okta's built-in apps (Okta returns 403). okta-tf-import treats a policy whose apps are all hidden this way as Okta-owned, so the output matches a super admin token run.
+
 ## Example output
 
 ```hcl
@@ -77,18 +97,20 @@ Against a fresh Okta Integrator Free Plan org with 20 objects created by Terrafo
 - okta-tf-import found all 20, plus the org's default authorization server, and skipped every Okta-owned object with a reason.
 - `terraform plan -generate-config-out` imported all 21 without errors.
 - After `terraform apply`, a second `terraform plan` showed no changes.
+- Running with a Read-Only Administrator OAuth service app produced the same import blocks as a super admin API token.
 
 One known quirk: on `okta_app_oauth`, the first plan sets four provider defaults that the provider doesn't read back on import (`omit_secret`, `refresh_token_leeway`, `refresh_token_rotation`, `skip_authentication_policy`). Applying that change is harmless; the plan after it is empty.
 
 ## How it works
 
-- Uses only the Python standard library.
+- Uses only the Python standard library (OAuth needs the optional `cryptography` package).
 - Follows Okta's `Link: rel="next"` pagination.
 - On HTTP 429 it waits until `X-Rate-Limit-Reset`, then retries.
+- With OAuth, it signs a 5-minute client assertion (RS256), caches the access token, and refreshes it a minute before it expires.
 
 ## Roadmap
 
-- OAuth service-app auth (private key JWT) in addition to API tokens
+- DPoP-bound access tokens for OAuth service apps
 - Clean up generated HCL so the first plan is empty
 
 ## Development

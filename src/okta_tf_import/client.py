@@ -59,15 +59,20 @@ class OktaClient:
     def __init__(
         self,
         org_url: str,
-        token: str,
+        token: str | None = None,
         transport: Transport = urllib_transport,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.time,
         max_retries: int = 5,
+        auth: Callable[[], str] | None = None,
     ) -> None:
+        """Authenticate with an SSWS API `token`, or `auth`, a callable that
+        returns the current Authorization header (see oauth.PrivateKeyJWTAuth)."""
+        if (token is None) == (auth is None):
+            raise ValueError("Pass exactly one of token or auth")
         self.org_url = org_url.rstrip("/")
+        self._auth = auth or (lambda: f"SSWS {token}")
         self._headers = {
-            "Authorization": f"SSWS {token}",
             "Accept": "application/json",
             "User-Agent": "okta-tf-import",
         }
@@ -78,7 +83,7 @@ class OktaClient:
 
     def _get(self, url: str) -> Response:
         for attempt in range(self._max_retries + 1):
-            resp = self._transport(url, self._headers)
+            resp = self._transport(url, {**self._headers, "Authorization": self._auth()})
             if resp.status != 429:
                 return resp
             if attempt == self._max_retries:
@@ -88,6 +93,16 @@ class OktaClient:
             wait = float(reset) - self._now() if reset else 2.0**attempt
             self._sleep(min(max(wait, 1.0), 60.0))
         raise OktaError(f"Rate limited too many times: {url}")
+
+    def get_one(self, path: str) -> dict | None:
+        """GET a single object; None if Okta says it's missing or hidden from this admin (404/403)."""
+        url = self.org_url + path
+        resp = self._get(url)
+        if resp.status in (403, 404):
+            return None
+        if resp.status >= 400:
+            raise OktaError(_error_message(resp, url))
+        return json.loads(resp.body)
 
     def get_all(self, path: str, params: dict[str, str] | None = None) -> list[dict]:
         """GET every page of a list endpoint and return all items."""

@@ -14,7 +14,8 @@ keywords = ["okta", "terraform", "import", "iac", "identity"]
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+oauth = ["cryptography>=42"]
+dev = ["pytest>=8", "ruff>=0.6", "cryptography>=42"]
 
 [project.scripts]
 okta-tf-import = "okta_tf_import.cli:main"

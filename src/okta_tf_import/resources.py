@@ -112,7 +112,19 @@ def app_group_assignments(client: OktaClient) -> Result:
     return found, []
 
 
-def _okta_managed_access_policy(client: OktaClient, policy: dict, built_in_app_ids: set[str]) -> str | None:
+def _is_built_in_app_id(client: OktaClient, app_id: str, visible_apps: dict[str, dict]) -> bool:
+    app = visible_apps.get(app_id)
+    if app is None:
+        # Okta hides its own apps from read-only admins (e.g. an OAuth service
+        # app with READ_ONLY_ADMIN): they're missing from the app list and a
+        # direct GET returns 403. An app the admin can't see isn't one they manage.
+        app = client.get_one(f"/api/v1/apps/{app_id}")
+        if app is None:
+            return True
+    return is_built_in_app(app)
+
+
+def _okta_managed_access_policy(client: OktaClient, policy: dict, visible_apps: dict[str, dict]) -> str | None:
     """Why an app sign-in policy belongs to Okta rather than the admin, or None.
 
     Okta creates one per built-in app (Admin Console, Dashboard, ...) without
@@ -123,7 +135,7 @@ def _okta_managed_access_policy(client: OktaClient, policy: dict, built_in_app_i
     mappings = client.get_all(f"/api/v1/policies/{policy['id']}/mappings")
     app_ids = {m.get("_links", {}).get("application", {}).get("href", "").rsplit("/", 1)[-1] for m in mappings}
     app_ids.discard("")
-    if app_ids and app_ids <= built_in_app_ids:
+    if app_ids and all(_is_built_in_app_id(client, a, visible_apps) for a in app_ids):
         return "sign-in policy for a built-in Okta app"
     return None
 
@@ -139,14 +151,14 @@ RULE_TYPES = {
 def _classified_policies(client: OktaClient) -> list[tuple[str, dict, str | None]]:
     """Every policy of the supported types as (okta_type, policy, skip reason or None)."""
     out = []
-    built_in_app_ids = {a["id"] for a in client.get_all("/api/v1/apps") if is_built_in_app(a)}
+    visible_apps = {a["id"]: a for a in client.get_all("/api/v1/apps")}
     for okta_type, tf_type in POLICY_TYPES.items():
         for p in client.get_all("/api/v1/policies", {"type": okta_type}):
             reason = None
             if p.get("system"):
                 reason = f"system default {okta_type} policy (use {tf_type}_default-style resources)"
             elif okta_type == "ACCESS_POLICY":
-                reason = _okta_managed_access_policy(client, p, built_in_app_ids)
+                reason = _okta_managed_access_policy(client, p, visible_apps)
             out.append((okta_type, p, reason))
     return out
 
