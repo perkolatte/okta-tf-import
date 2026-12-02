@@ -29,7 +29,7 @@ Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard
 ## Quick start
 
 ```sh
-pip install okta-tf-import          # once published; for now: pip install -e .
+pip install okta-tf-import
 
 export OKTA_API_TOKEN=...           # a read-only admin token is enough
 okta-tf-import --org-url https://your-org.okta.com --provider-file provider.tf
@@ -99,7 +99,7 @@ Against a fresh Okta Integrator Free Plan org with 20 objects created by Terrafo
 - After `terraform apply`, a second `terraform plan` showed no changes.
 - Running with a Read-Only Administrator OAuth service app produced the same import blocks as a super admin API token.
 
-One known quirk: on `okta_app_oauth`, the first plan sets four provider defaults that the provider doesn't read back on import (`omit_secret`, `refresh_token_leeway`, `refresh_token_rotation`, `skip_authentication_policy`). Applying that change is harmless; the plan after it is empty.
+One known quirk: on `okta_app_oauth`, the first plan sets provider defaults that the provider doesn't read back on import (`omit_secret`, `refresh_token_leeway`, `refresh_token_rotation`, `skip_authentication_policy`). Applying that change is harmless; the plan after it is empty. The provider fix is in review: [okta/terraform-provider-okta#3050](https://github.com/okta/terraform-provider-okta/pull/3050). With it, the first plan is empty.
 
 ## How it works
 
