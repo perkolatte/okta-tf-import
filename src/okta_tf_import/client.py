@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol
 
 
 @dataclass
@@ -27,6 +28,29 @@ Transport = Callable[[str, dict[str, str]], Response]
 
 class OktaError(Exception):
     """Raised when Okta returns an error the client can't recover from."""
+
+
+class Auth(Protocol):
+    def headers(self, url: str) -> dict[str, str]:
+        """Auth headers for a GET of `url`."""
+        ...
+
+    def should_retry(self, resp: Response) -> bool:
+        """True if `resp` is an auth challenge this object has just answered (e.g. a DPoP nonce)."""
+        ...
+
+
+class TokenAuth:
+    """An SSWS API token."""
+
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    def headers(self, url: str) -> dict[str, str]:
+        return {"Authorization": f"SSWS {self._token}"}
+
+    def should_retry(self, resp: Response) -> bool:
+        return False
 
 
 def urllib_transport(url: str, headers: dict[str, str]) -> Response:
@@ -64,14 +88,14 @@ class OktaClient:
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.time,
         max_retries: int = 5,
-        auth: Callable[[], str] | None = None,
+        auth: Auth | None = None,
     ) -> None:
-        """Authenticate with an SSWS API `token`, or `auth`, a callable that
-        returns the current Authorization header (see oauth.PrivateKeyJWTAuth)."""
+        """Authenticate with an SSWS API `token`, or `auth`, which supplies
+        headers per request (see oauth.PrivateKeyJWTAuth)."""
         if (token is None) == (auth is None):
             raise ValueError("Pass exactly one of token or auth")
         self.org_url = org_url.rstrip("/")
-        self._auth = auth or (lambda: f"SSWS {token}")
+        self._auth: Auth = auth or TokenAuth(token)  # type: ignore[arg-type]
         self._headers = {
             "Accept": "application/json",
             "User-Agent": "okta-tf-import",
@@ -83,7 +107,9 @@ class OktaClient:
 
     def _get(self, url: str) -> Response:
         for attempt in range(self._max_retries + 1):
-            resp = self._transport(url, {**self._headers, "Authorization": self._auth()})
+            resp = self._transport(url, {**self._headers, **self._auth.headers(url)})
+            if self._auth.should_retry(resp):
+                resp = self._transport(url, {**self._headers, **self._auth.headers(url)})
             if resp.status != 429:
                 return resp
             if attempt == self._max_retries:

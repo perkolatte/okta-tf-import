@@ -2,7 +2,7 @@
 
 Generate Terraform `import` blocks for the objects already in your Okta org, so you can bring an existing org under the [okta/okta](https://registry.terraform.io/providers/okta/okta/latest) provider without looking up every ID by hand.
 
-> **Status: early (v0.3).** Tested end to end against a real Okta org (see [Tested](#tested)). Review the output before applying.
+> **Status: early (v0.4).** Tested end to end against a real Okta org (see [Tested](#tested)). Review the output before applying.
 
 ## Why
 
@@ -61,7 +61,7 @@ The token is only read from the environment, never from a flag, so it doesn't en
 
 ### OAuth service app (recommended by Okta)
 
-Instead of an API token, you can use an API service app with `private_key_jwt`. Access is limited to the scopes you grant, and each access token expires after an hour.
+Instead of an API token, you can use an API service app with `private_key_jwt`. Access is limited to the scopes you grant, and each access token expires after an hour. DPoP-bound tokens are supported too.
 
 ```sh
 pip install "okta-tf-import[oauth]"     # adds the cryptography package for RS256 signing
@@ -73,7 +73,7 @@ okta-tf-import --org-url https://your-org.okta.com \
 Set up the app in Okta:
 
 1. Create an **API Services** app, set client authentication to **Public key / Private key**, and add your public key.
-2. Turn off **Require DPoP header in token requests** (not supported yet).
+2. Optional: turn on **Require DPoP header in token requests**. okta-tf-import notices this from Okta's response, so there's no flag to set.
 3. Grant these Okta API scopes: `okta.groups.read`, `okta.apps.read`, `okta.policies.read`, `okta.networkZones.read`, `okta.authorizationServers.read`, `okta.authenticators.read`, `okta.idps.read`, `okta.users.read`.
 4. Assign the app the **Read-Only Administrator** role.
 
@@ -103,7 +103,7 @@ Against a fresh Okta Integrator Free Plan org with objects created by Terraform:
 
 - With every kind included, okta-tf-import wrote 36 import blocks (including the org's default authorization server, its 6 authenticators and the admin user) and skipped every Okta-owned object with a reason.
 - `terraform plan -generate-config-out` imported all 36. After the steps under [After generating config](#after-generating-config) and one `terraform apply`, a second `terraform plan` showed no changes.
-- Running with a Read-Only Administrator OAuth service app produced the same import blocks as a super admin API token.
+- Running with a Read-Only Administrator OAuth service app produced the same import blocks as a super admin API token, both with and without DPoP required.
 
 ## After generating config
 
@@ -127,10 +127,10 @@ Some values can't be read back from Okta, and some provider defaults aren't set 
 - Follows Okta's `Link: rel="next"` pagination.
 - On HTTP 429 it waits until `X-Rate-Limit-Reset`, then retries.
 - With OAuth, it signs a 5-minute client assertion (RS256), caches the access token, and refreshes it a minute before it expires.
+- With DPoP ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)), it generates an RSA key in memory for the run and signs a proof for the token request and for every API call. The proof for an API call includes a hash of the access token. If Okta asks for a nonce, it retries once with it. A copied access token is useless without that key, and the key is never written to disk.
 
 ## Roadmap
 
-- DPoP-bound access tokens for OAuth service apps
 - Clean up generated HCL so the first plan is empty
 
 ## Development
