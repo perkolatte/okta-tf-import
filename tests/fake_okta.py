@@ -30,7 +30,8 @@ class FakeOkta:
 
         parsed = urlparse(url)
         query = dict(parse_qsl(parsed.query))
-        after = int(query.pop("after", 0))
+        # Numeric `after` is this fake's own paging; other cursors are part of the key.
+        after = int(query.pop("after", 0)) if query.get("after", "0").isdigit() else 0
         query.pop("limit", None)
         key = parsed.path + ("?" + urlencode(sorted(query.items())) if query else "")
         if key in self.forbidden:
@@ -111,7 +112,11 @@ SAMPLE_ORG: dict[str, list[dict]] = {
         },
         {"id": "0oa9", "name": "okta_flow_sso", "label": "Okta Workflows", "signOnMode": "OPENID_CONNECT"},
         {"id": "0oaA", "name": "okta_org2org", "label": "Partner Org", "signOnMode": "SAML_2_0"},
+        {"id": "0oaB", "name": "oidc_client", "label": "Terraform Reader", "signOnMode": "OPENID_CONNECT"},
     ],
+    "/api/v1/apps/0oa2": {"id": "0oa2", "settings": {"oauthClient": {"application_type": "web"}}},
+    "/api/v1/apps/0oaB": {"id": "0oaB", "settings": {"oauthClient": {"application_type": "service"}}},
+    "/api/v1/apps/0oaB/groups": [],
     "/api/v1/apps/0oa2/groups": [{"id": "00g2"}],
     "/api/v1/apps/0oa3/groups": [{"id": "00g2"}, {"id": "00g3"}],
     "/api/v1/apps/0oa4/groups": [],
@@ -144,6 +149,19 @@ SAMPLE_ORG: dict[str, list[dict]] = {
     "/api/v1/policies/00p2/rules": [{"id": "0pr20", "name": "Contractors MFA", "system": False}],
     "/api/v1/policies/00p3/rules": [{"id": "0pr30", "name": "Default Rule", "system": True}],
     "/api/v1/policies/00p4/rules": [{"id": "0pr40", "name": "Enroll everyone", "system": False}],
+    "/api/v1/policies?type=PROFILE_ENROLLMENT": [
+        {"id": "rstP0", "name": "Default Policy", "system": True},
+        {"id": "rstP1", "name": "Partner sign-up", "system": False, "_links": {"deactivate": {}}},
+    ],
+    # A sign-up policy has one rule, marked system, holding all its settings.
+    "/api/v1/policies/rstP0/rules": [{"id": "rulP0", "name": "Catch-all Rule", "system": True}],
+    "/api/v1/policies/rstP1/rules": [{"id": "rulP1", "name": "Catch-all Rule", "system": True}],
+    "/api/v1/policies/rstP1/mappings": [{"_links": {"application": {"href": ORG + "/api/v1/apps/0oa2"}}}],
+    "/api/v1/policies?type=IDP_DISCOVERY": [{"id": "00pI", "name": "Idp Discovery Policy", "system": True}],
+    "/api/v1/policies/00pI/rules": [
+        {"id": "0prI0", "name": "Default Rule", "system": True},
+        {"id": "0prI1", "name": "Partners to Partner SAML", "system": False},
+    ],
     "/api/v1/policies/rst0/rules": [{"id": "rul00", "name": "Catch-all Rule", "system": True}],
     "/api/v1/policies/rst1/rules": [
         {"id": "rul10", "name": "Catch-all Rule", "system": True},
@@ -169,4 +187,71 @@ SAMPLE_ORG: dict[str, list[dict]] = {
     "/api/v1/authorizationServers/aus1/policies": [],
     "/api/v1/authorizationServers/aus2/policies": [{"id": "00pA", "name": "Service apps"}],
     "/api/v1/authorizationServers/aus2/policies/00pA/rules": [{"id": "0prA", "name": "Client credentials"}],
+    # Admin roles
+    "/api/v1/groups/00g2/roles": [{"id": "irb1", "type": "CUSTOM", "label": "Group viewer"}],
+    "/api/v1/groups/00g3/roles": [{"id": "JBCU1", "type": "HELP_DESK_ADMIN", "label": "Help Desk Administrator"}],
+    "/api/v1/groups/00g4/roles": [],
+    "/api/v1/groups/00g5/roles": [],
+    "/api/v1/iam/assignees/users": {"value": [{"id": "00u1"}, {"id": "00u2"}], "_links": {}},
+    "/api/v1/users/00u1": {"id": "00u1", "profile": {"login": "ada@example.com"}},
+    "/api/v1/users/00u2": {"id": "00u2", "profile": {"login": "grace@example.com"}},
+    "/api/v1/users/00u1/roles": [{"id": "ra0", "type": "SUPER_ADMIN", "assignmentType": "USER"}],
+    # Grace's roles all come through groups: those belong to okta_group_role.
+    "/api/v1/users/00u2/roles": [
+        {"id": "JBCU1", "type": "HELP_DESK_ADMIN", "assignmentType": "GROUP"},
+        {"id": "irb1", "type": "CUSTOM", "assignmentType": "GROUP"},
+    ],
+    "/oauth2/v1/clients/0oaB/roles": [{"id": "ra1", "type": "READ_ONLY_ADMIN", "label": "Read-Only Administrator"}],
+    # IAM endpoints wrap their lists and page with _links.next.
+    "/api/v1/iam/roles": {
+        "roles": [{"id": "WORKFLOWS_ADMIN", "label": "Workflows Administrator"}],
+        "_links": {"next": {"href": ORG + "/api/v1/iam/roles?after=page2"}},
+    },
+    "/api/v1/iam/roles?after=page2": {"roles": [{"id": "cr0A1", "label": "Group viewer"}], "_links": {}},
+    "/api/v1/iam/resource-sets": {
+        "resource-sets": [
+            {"id": "iamA", "label": "Engineering groups"},
+            {"id": "WORKFLOWS_IAM_POLICY", "label": "Workflows Resource Set"},
+        ],
+        "_links": {},
+    },
+    "/api/v1/iam/resource-sets/iamA/bindings": {"roles": [{"id": "cr0A1"}], "_links": {}},
+    # Profile schemas and mappings
+    "/api/v1/meta/types/user": [
+        {"id": "oty1", "default": True, "_links": {"schema": {"href": ORG + "/api/v1/meta/schemas/user/osc1"}}},
+        {
+            "id": "oty2",
+            "default": False,
+            "displayName": "Contractor",
+            "_links": {"schema": {"href": ORG + "/api/v1/meta/schemas/user/osc2"}},
+        },
+    ],
+    "/api/v1/meta/schemas/user/osc1": {"definitions": {"custom": {"properties": {"costCenter": {}}}}},
+    "/api/v1/meta/schemas/user/osc2": {"definitions": {"custom": {"properties": {"agency": {}}}}},
+    "/api/v1/meta/schemas/group/default": {"definitions": {"custom": {"properties": {"ownerTeam": {}}}}},
+    "/api/v1/meta/schemas/apps/0oa3/default": {"definitions": {"custom": {"properties": {"slackTeam": {}}}}},
+    # WS-Fed has no app resource, but its custom attributes do.
+    "/api/v1/meta/schemas/apps/0oa7/default": {"definitions": {"custom": {"properties": {"immutableId": {}}}}},
+    "/api/v1/mappings": [
+        {
+            "id": "prm1",
+            "source": {"id": "oty1", "name": "user", "type": "user"},
+            "target": {"id": "0oa3", "name": "slack", "type": "appuser"},
+        },
+        {
+            "id": "prm2",
+            "source": {"id": "0oa10", "name": "oidc_idp", "type": "appuser"},
+            "target": {"id": "oty1", "name": "user", "type": "user"},
+        },
+        {
+            "id": "prm3",
+            "source": {"id": "oty1", "name": "user", "type": "user"},
+            "target": {"id": "0oaZ", "name": "Okta_Authenticator", "type": "appuser"},
+        },
+    ],
+    "/api/v1/device-assurances": [
+        {"id": "dae1", "name": "Managed Macs", "platform": "MACOS"},
+        {"id": "dae2", "name": "Windows laptops", "platform": "WINDOWS"},
+        {"id": "dae3", "name": "Future platform", "platform": "VISIONOS"},
+    ],
 }

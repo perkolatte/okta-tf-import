@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .client import OktaClient
+from .client import OktaClient, OktaForbidden
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,8 @@ def is_built_in_app(app: dict) -> bool:
     name = app.get("name", "")
     if name in MANAGEABLE_OKTA_APPS:
         return False
-    return name in BUILT_IN_APP_NAMES or name.startswith("okta_")
+    # Seen as "Okta_Authenticator" in profile mappings, so ignore case.
+    return name in BUILT_IN_APP_NAMES or name.lower().startswith("okta_")
 
 
 # Okta signOnMode -> provider resource type.
@@ -57,6 +58,10 @@ POLICY_TYPES = {
     "PASSWORD": "okta_policy_password",
     "MFA_ENROLL": "okta_policy_mfa",
     "ACCESS_POLICY": "okta_app_signon_policy",
+    "PROFILE_ENROLLMENT": "okta_policy_profile_enrollment",
+    # Every org has exactly one IdP routing policy, which is `system`; only its
+    # rules are managed (okta_policy_rule_idp_discovery).
+    "IDP_DISCOVERY": None,
 }
 
 
@@ -145,6 +150,8 @@ RULE_TYPES = {
     "PASSWORD": "okta_policy_rule_password",
     "MFA_ENROLL": "okta_policy_rule_mfa",
     "ACCESS_POLICY": "okta_app_signon_policy_rule",
+    "PROFILE_ENROLLMENT": "okta_policy_rule_profile_enrollment",
+    "IDP_DISCOVERY": "okta_policy_rule_idp_discovery",
 }
 
 
@@ -152,11 +159,11 @@ def _classified_policies(client: OktaClient) -> list[tuple[str, dict, str | None
     """Every policy of the supported types as (okta_type, policy, skip reason or None)."""
     out = []
     visible_apps = {a["id"]: a for a in client.get_all("/api/v1/apps")}
-    for okta_type, tf_type in POLICY_TYPES.items():
+    for okta_type in POLICY_TYPES:
         for p in client.get_all("/api/v1/policies", {"type": okta_type}):
             reason = None
             if p.get("system"):
-                reason = f"system default {okta_type} policy (use {tf_type}_default-style resources)"
+                reason = f"system default {okta_type} policy"
             elif okta_type == "ACCESS_POLICY":
                 reason = _okta_managed_access_policy(client, p, visible_apps)
             out.append((okta_type, p, reason))
@@ -167,10 +174,16 @@ def policies(client: OktaClient) -> Result:
     found, skipped = [], []
     for okta_type, p, reason in _classified_policies(client):
         name = p.get("name", p["id"])
+        tf_type = POLICY_TYPES[okta_type]
         if reason:
             skipped.append(Skipped("policy", name, reason))
+        elif tf_type is None:
+            skipped.append(Skipped("policy", name, f"{okta_type} policy has no provider resource"))
         else:
-            found.append(Found(POLICY_TYPES[okta_type], p["id"], name))
+            found.append(Found(tf_type, p["id"], name))
+            # Which apps use this sign-up policy is a separate resource.
+            if okta_type == "PROFILE_ENROLLMENT" and client.get_all(f"/api/v1/policies/{p['id']}/mappings"):
+                found.append(Found("okta_policy_profile_enrollment_apps", p["id"], name))
     return found, skipped
 
 
@@ -188,7 +201,8 @@ def policy_rules(client: OktaClient) -> Result:
             label = f"{policy_name} - {r.get('name', r['id'])}"
             if okta_managed:
                 skipped.append(Skipped("policy rule", label, "rule on an Okta-managed policy"))
-            elif r.get("system"):
+            elif r.get("system") and okta_type != "PROFILE_ENROLLMENT":
+                # A sign-up policy has only its system Catch-all Rule, which holds all its settings.
                 skipped.append(Skipped("policy rule", label, "system default rule"))
             else:
                 found.append(Found(RULE_TYPES[okta_type], f"{p['id']}/{r['id']}", label))
@@ -329,6 +343,186 @@ def identity_providers(client: OktaClient) -> Result:
     return found, skipped
 
 
+# --- Admin roles -------------------------------------------------------------
+
+
+def _okta_defined(object_id: str) -> bool:
+    """Okta's own custom roles and resource sets have fixed IDs like WORKFLOWS_ADMIN;
+    ones admins create have generated IDs (cr0..., iam...)."""
+    return object_id.replace("_", "").isalnum() and object_id.upper() == object_id
+
+
+# Custom roles are assigned through resource sets (okta_admin_role_custom_assignments),
+# so CUSTOM assignments are left to that resource.
+CUSTOM_ROLE = "CUSTOM"
+
+
+def admin_roles(client: OktaClient) -> Result:
+    """Who is an admin: standard roles on groups, users and service apps,
+    plus custom roles, resource sets and their assignments."""
+    found, skipped = [], []
+
+    for g in client.get_all("/api/v1/groups"):
+        name = g.get("profile", {}).get("name", g["id"])
+        if g.get("type") == "BUILT_IN":
+            continue  # Everyone, Okta Administrators: their roles come with Okta
+        for r in client.get_all(f"/api/v1/groups/{g['id']}/roles"):
+            label = f"{name} - {r.get('label') or r.get('type')}"
+            if r.get("type") == CUSTOM_ROLE:
+                skipped.append(Skipped("admin role", label, "custom role: see okta_admin_role_custom_assignments"))
+                continue
+            found.append(Found("okta_group_role", f"{g['id']}/{r['id']}", label))
+
+    for u in client.get_all("/api/v1/iam/assignees/users", key="value"):
+        uid = u["id"]
+        # Roles a user gets through a group belong to okta_group_role.
+        roles = [r for r in client.get_all(f"/api/v1/users/{uid}/roles") if r.get("assignmentType") != "GROUP"]
+        standard = [r for r in roles if r.get("type") != CUSTOM_ROLE]
+        user = client.get_one(f"/api/v1/users/{uid}") or {}
+        label = user.get("profile", {}).get("login") or uid
+        if standard:
+            # One resource per user holding all their standard roles.
+            found.append(Found("okta_user_admin_roles", uid, label))
+        elif roles:
+            skipped.append(Skipped("admin role", label, "only custom roles: see okta_admin_role_custom_assignments"))
+
+    app_list, _ = apps(client)
+    for app in app_list:
+        if app.tf_type != "okta_app_oauth":
+            continue
+        detail = client.get_one(f"/api/v1/apps/{app.import_id}") or {}
+        if detail.get("settings", {}).get("oauthClient", {}).get("application_type") != "service":
+            continue  # only API service apps can hold admin roles
+        for r in client.get_all(f"/oauth2/v1/clients/{app.import_id}/roles"):
+            label = f"{app.label} - {r.get('label') or r.get('type')}"
+            if r.get("type") == CUSTOM_ROLE:
+                skipped.append(Skipped("admin role", label, "custom role: see okta_admin_role_custom_assignments"))
+                continue
+            found.append(Found("okta_app_oauth_role_assignment", f"{app.import_id}/{r['id']}", label))
+
+    role_labels = {}
+    for role in client.get_all("/api/v1/iam/roles", key="roles"):
+        role_labels[role["id"]] = label = role.get("label", role["id"])
+        if _okta_defined(role["id"]):
+            skipped.append(Skipped("custom role", label, "created by Okta (e.g. for Workflows)"))
+            continue
+        found.append(Found("okta_admin_role_custom", role["id"], label))
+    for rs in client.get_all("/api/v1/iam/resource-sets", key="resource-sets"):
+        rs_label = rs.get("label", rs["id"])
+        if _okta_defined(rs["id"]):
+            skipped.append(Skipped("resource set", rs_label, "created by Okta (e.g. for Workflows)"))
+            continue
+        found.append(Found("okta_resource_set", rs["id"], rs_label))
+        for binding in client.get_all(f"/api/v1/iam/resource-sets/{rs['id']}/bindings", key="roles"):
+            label = f"{rs_label} - {role_labels.get(binding['id'], binding['id'])}"
+            found.append(Found("okta_admin_role_custom_assignments", f"{rs['id']}/{binding['id']}", label))
+    return found, skipped
+
+
+# --- Custom profile attributes and mappings ----------------------------------
+
+
+def _custom_properties(schema: dict | None) -> list[str]:
+    return list((schema or {}).get("definitions", {}).get("custom", {}).get("properties", {}))
+
+
+def schema_properties(client: OktaClient) -> Result:
+    """Custom attributes on user types, groups and app user profiles.
+
+    Okta's base attributes (login, email, ...) always exist and are left out;
+    the okta_*_base_schema_property resources only change their settings.
+    A Read-Only Administrator can't read user or group schemas, so each part
+    is reported as skipped on a 403 rather than silently coming back empty.
+    """
+    found, skipped = [], []
+
+    def schema(path: str) -> dict | None:
+        return client.get_one(path, forbidden_ok=False)
+
+    try:
+        try:
+            user_types = client.get_all("/api/v1/meta/types/user")
+        except OktaForbidden:
+            # Without okta.userTypes.read (or the admin permission behind it), only
+            # the default user type's schema can be read; say what was missed.
+            user_types = [{"default": True, "_links": {"schema": {"href": "/api/v1/meta/schemas/user/default"}}}]
+            skipped.append(
+                Skipped("schema", "other user types", "not allowed to list user types (needs okta.userTypes.read)")
+            )
+        for t in user_types:
+            href = t.get("_links", {}).get("schema", {}).get("href")
+            for prop in _custom_properties(schema(client.path_of(href)) if href else None):
+                # The default user type imports by attribute name, others as <type id>.<name>.
+                import_id = prop if t.get("default") else f"{t['id']}.{prop}"
+                label = prop if t.get("default") else f"{t.get('displayName') or t.get('name')} - {prop}"
+                found.append(Found("okta_user_schema_property", import_id, label))
+    except OktaForbidden:
+        skipped.append(Skipped("schema", "user profile", "not allowed to read (needs Org or Super Administrator)"))
+    try:
+        for prop in _custom_properties(schema("/api/v1/meta/schemas/group/default")):
+            found.append(Found("okta_group_schema_property", prop, f"group - {prop}"))
+    except OktaForbidden:
+        skipped.append(Skipped("schema", "group profile", "not allowed to read (needs Org or Super Administrator)"))
+    # Every app the admin configures, even ones whose sign-on mode has no app
+    # resource (e.g. WS-Fed Office 365): the attributes can still be managed.
+    for app in client.get_all("/api/v1/apps"):
+        if is_built_in_app(app) or app.get("signOnMode") == "BOOKMARK":
+            continue  # bookmarks have no app user profile
+        label = app.get("label", app["id"])
+        for prop in _custom_properties(client.get_one(f"/api/v1/meta/schemas/apps/{app['id']}/default")):
+            found.append(Found("okta_app_user_schema_property", f"{app['id']}/{prop}", f"{label} - {prop}"))
+    return found, skipped
+
+
+def profile_mappings(client: OktaClient) -> Result:
+    """Attribute mappings between Okta user profiles and apps or IdPs.
+
+    Okta creates these for every app and IdP (IdPs appear as type "appuser"
+    too). Mappings for built-in apps are skipped like the apps themselves.
+    """
+    found, skipped = [], []
+    # Mappings carry internal names (oidc_client, saml_idp); show what admins see.
+    names = {a["id"]: a.get("label") for a in client.get_all("/api/v1/apps")}
+    names.update({i["id"]: i.get("name") for i in client.get_all("/api/v1/idps")})
+
+    def display(end: dict) -> str:
+        if end.get("type") == "user":
+            return "Okta user" if end.get("name") == "user" else f"Okta user ({end.get('name')})"
+        return names.get(end.get("id", "")) or end.get("name") or end.get("id", "?")
+
+    for m in client.get_all("/api/v1/mappings"):
+        src, tgt = m.get("source", {}), m.get("target", {})
+        label = f"{display(src)} to {display(tgt)}"
+        if any(e.get("type") == "appuser" and is_built_in_app(e) for e in (src, tgt)):
+            skipped.append(Skipped("profile mapping", label, "mapping for a built-in Okta app"))
+            continue
+        found.append(Found("okta_profile_mapping", m["id"], label))
+    return found, skipped
+
+
+# --- Device assurance ----------------------------------------------------------
+
+DEVICE_ASSURANCE_TYPES = {
+    "MACOS": "okta_policy_device_assurance_macos",
+    "WINDOWS": "okta_policy_device_assurance_windows",
+    "IOS": "okta_policy_device_assurance_ios",
+    "ANDROID": "okta_policy_device_assurance_android",
+    "CHROMEOS": "okta_policy_device_assurance_chromeos",
+}
+
+
+def device_assurance(client: OktaClient) -> Result:
+    found, skipped = [], []
+    for d in client.get_all("/api/v1/device-assurances"):
+        name = d.get("name", d["id"])
+        tf_type = DEVICE_ASSURANCE_TYPES.get(d.get("platform", ""))
+        if tf_type is None:
+            skipped.append(Skipped("device assurance", name, f"platform {d.get('platform')} has no provider resource"))
+            continue
+        found.append(Found(tf_type, d["id"], name))
+    return found, skipped
+
+
 # Order matters only for output readability.
 COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "groups": groups,
@@ -344,6 +538,10 @@ COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "auth_server_policies": auth_server_policies,
     "authenticators": authenticators,
     "identity_providers": identity_providers,
+    "device_assurance": device_assurance,
+    "admin_roles": admin_roles,
+    "schema_properties": schema_properties,
+    "profile_mappings": profile_mappings,
     "users": users,
     "group_memberships": group_memberships,
 }

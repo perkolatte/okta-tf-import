@@ -1,3 +1,5 @@
+import json
+
 from fake_okta import ORG, SAMPLE_ORG, FakeOkta, client_for
 
 from okta_tf_import import cli
@@ -39,6 +41,7 @@ def test_apps_map_sign_on_modes():
         ("okta_app_three_field", "0oa5"),
         ("okta_app_bookmark", "0oa6"),
         ("okta_app_saml", "0oaA"),  # Org2Org is a real, configurable app
+        ("okta_app_oauth", "0oaB"),
     }
     reasons = {s.label: s.reason for s in skipped}
     assert reasons["Okta Workflows"] == "built-in Okta app"
@@ -58,11 +61,14 @@ def test_policies_skip_system_defaults():
         ("okta_policy_signon", "00p2"),
         ("okta_policy_mfa", "00p4"),
         ("okta_app_signon_policy", "rst1"),
+        ("okta_policy_profile_enrollment", "rstP1"),
+        ("okta_policy_profile_enrollment_apps", "rstP1"),  # the policy has apps
     }
     reasons = {s.label: s.reason for s in skipped}
     assert reasons["Okta Admin Console"] == "sign-in policy for a built-in Okta app"
     assert "can't be deactivated" in reasons["Okta Account Management Policy"]
-    assert len(skipped) == 5
+    assert reasons["Idp Discovery Policy"] == "system default IDP_DISCOVERY policy"
+    assert len(skipped) == 7
 
 
 def test_policy_rules_keep_custom_rules_even_on_default_policies():
@@ -72,6 +78,10 @@ def test_policy_rules_keep_custom_rules_even_on_default_policies():
         ("okta_policy_rule_signon", "00p2/0pr20"),
         ("okta_policy_rule_mfa", "00p4/0pr40"),
         ("okta_app_signon_policy_rule", "rst1/rul11"),
+        # Sign-up policies keep all their settings in their one (system) rule.
+        ("okta_policy_rule_profile_enrollment", "rstP0/rulP0"),
+        ("okta_policy_rule_profile_enrollment", "rstP1/rulP1"),
+        ("okta_policy_rule_idp_discovery", "00pI/0prI1"),
     }
     reasons = {s.label: s.reason for s in skipped}
     assert reasons["Default Policy - Default Rule"] == "system default rule"
@@ -136,13 +146,13 @@ def test_cli_end_to_end(tmp_path, capsys):
             str(prov_file),
             "--exclude",
             "auth_servers,policy_rules,auth_server_scopes,auth_server_claims,auth_server_policies,"
-            "authenticators,identity_providers",
+            "authenticators,identity_providers,device_assurance,admin_roles,schema_properties,profile_mappings",
         ],
         client=client_for(FakeOkta(SAMPLE_ORG)),
     )
     assert code == 0
     text = out_file.read_text()
-    assert text.count("import {") == 3 + 1 + 6 + 3 + 3 + 1  # groups, rules, apps, assignments, policies, zones
+    assert text.count("import {") == 3 + 1 + 7 + 3 + 5 + 1  # groups, rules, apps, assignments, policies, zones
     assert "okta_auth_server" not in text
     assert prov_file.exists()
     err = capsys.readouterr().err
@@ -226,3 +236,114 @@ def test_users_and_memberships_are_opt_in(tmp_path, capsys):
     )
     text = out_file.read_text()
     assert text.count("okta_user.") == 2 and 'id = "00g3/true"' in text
+
+
+def test_admin_roles():
+    found, skipped = collect("admin_roles")
+    assert {(f.tf_type, f.import_id) for f in found} == {
+        ("okta_group_role", "00g3/JBCU1"),
+        ("okta_user_admin_roles", "00u1"),  # grace's roles all come from groups
+        ("okta_app_oauth_role_assignment", "0oaB/ra1"),  # only the service app is asked
+        ("okta_admin_role_custom", "cr0A1"),  # from the second page of /iam/roles
+        ("okta_resource_set", "iamA"),
+        ("okta_admin_role_custom_assignments", "iamA/cr0A1"),
+    }
+    assert {(s.kind, s.label) for s in skipped} == {
+        ("admin role", "Engineering - Group viewer"),
+        ("custom role", "Workflows Administrator"),
+        ("resource set", "Workflows Resource Set"),
+    }
+    labels = {f.import_id: f.label for f in found}
+    assert labels["iamA/cr0A1"] == "Engineering groups - Group viewer"
+    assert labels["00u1"] == "ada@example.com"
+
+
+def test_schema_properties():
+    found, skipped = collect("schema_properties")
+    assert {(f.tf_type, f.import_id) for f in found} == {
+        ("okta_user_schema_property", "costCenter"),  # default user type: just the name
+        ("okta_user_schema_property", "oty2.agency"),  # other user types: <type id>.<name>
+        ("okta_group_schema_property", "ownerTeam"),
+        ("okta_app_user_schema_property", "0oa3/slackTeam"),
+        ("okta_app_user_schema_property", "0oa7/immutableId"),
+    }
+    assert skipped == []
+
+
+def test_schema_properties_report_what_a_read_only_admin_cannot_see():
+    fake = FakeOkta(SAMPLE_ORG)
+    fake.forbidden |= {
+        "/api/v1/meta/types/user",
+        "/api/v1/meta/schemas/user/default",
+        "/api/v1/meta/schemas/group/default",
+    }
+    found, skipped = COLLECTORS["schema_properties"](client_for(fake))
+    assert [f.import_id for f in found] == ["0oa3/slackTeam", "0oa7/immutableId"]
+    assert {s.label for s in skipped} == {"other user types", "user profile", "group profile"}
+
+
+def test_default_user_schema_is_still_read_when_user_types_cannot_be_listed():
+    data = dict(SAMPLE_ORG)
+    data["/api/v1/meta/schemas/user/default"] = SAMPLE_ORG["/api/v1/meta/schemas/user/osc1"]
+    fake = FakeOkta(data)
+    fake.forbidden.add("/api/v1/meta/types/user")
+    found, skipped = COLLECTORS["schema_properties"](client_for(fake))
+    assert "costCenter" in {f.import_id for f in found}
+    assert [s.label for s in skipped] == ["other user types"]
+
+
+def test_profile_mappings_use_display_names_and_skip_built_in_apps():
+    found, skipped = collect("profile_mappings")
+    assert [(f.import_id, f.label) for f in found] == [
+        ("prm1", "Okta user to Slack"),
+        ("prm2", "Partner OIDC to Okta user"),  # IdPs show up as "appuser" too
+    ]
+    assert [s.reason for s in skipped] == ["mapping for a built-in Okta app"]
+
+
+def test_device_assurance():
+    found, skipped = collect("device_assurance")
+    assert {(f.tf_type, f.import_id) for f in found} == {
+        ("okta_policy_device_assurance_macos", "dae1"),
+        ("okta_policy_device_assurance_windows", "dae2"),
+    }
+    assert [s.label for s in skipped] == ["Future platform"]
+
+
+def test_a_kind_this_admin_cannot_read_is_skipped_not_fatal(tmp_path, capsys):
+    fake = FakeOkta(SAMPLE_ORG)
+    fake.forbidden.add("/api/v1/groups/00g2/roles")
+    out_file = tmp_path / "imports.tf"
+    code = cli.main(
+        ["--org-url", ORG, "--out", str(out_file), "--include", "groups,admin_roles"], client=client_for(fake)
+    )
+    assert code == 0
+    assert out_file.read_text().count("import {") == 3
+    assert "admin_roles: not allowed to read" in capsys.readouterr().err
+
+
+def test_cli_leaves_out_objects_already_in_state(tmp_path, capsys):
+    state = tmp_path / "terraform.tfstate"
+    state.write_text(
+        json.dumps(
+            {
+                "version": 4,
+                "resources": [
+                    {"mode": "managed", "type": "okta_group", "instances": [{"attributes": {"id": "00g2"}}]},
+                    {
+                        "mode": "managed",
+                        "type": "okta_policy_rule_signon",
+                        "instances": [{"attributes": {"id": "0pr20", "policy_id": "00p2"}}],
+                    },
+                    {"mode": "data", "type": "okta_group", "instances": [{"attributes": {"id": "00g3"}}]},
+                ],
+            }
+        )
+    )
+    out_file = tmp_path / "imports.tf"
+    args = ["--org-url", ORG, "--out", str(out_file), "--include", "groups,policy_rules", "--state", str(state)]
+    assert cli.main(args, client=client_for(FakeOkta(SAMPLE_ORG))) == 0
+    text = out_file.read_text()
+    assert 'id = "00g2"' not in text and 'id = "00g3"' in text  # data sources don't count
+    assert 'id = "00p2/0pr20"' not in text and 'id = "00p1/0pr11"' in text
+    assert "2 already in" in capsys.readouterr().err

@@ -9,9 +9,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
-from .client import OktaClient, OktaError
+from .client import OktaClient, OktaError, OktaForbidden
 from .render import import_blocks, provider_block
 from .resources import COLLECTORS, OPT_IN, Found, Skipped
+from .state import is_managed, load_state
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -36,6 +37,10 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="comma-separated resource kinds to include (see --list-kinds); users and group_memberships need this",
     )
     p.add_argument("--exclude", help="comma-separated resource kinds to skip")
+    p.add_argument(
+        "--state",
+        help="skip objects this Terraform state already manages (`terraform state pull` or `terraform show -json`)",
+    )
     p.add_argument("--list-kinds", action="store_true", help="print the resource kinds and exit")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p.parse_args(argv)
@@ -56,7 +61,13 @@ def run(client: OktaClient, kinds: list[str]) -> tuple[list[Found], list[Skipped
     found: list[Found] = []
     skipped: list[Skipped] = []
     for kind in kinds:
-        f, s = COLLECTORS[kind](client)
+        try:
+            f, s = COLLECTORS[kind](client)
+        except OktaForbidden as e:
+            # e.g. a Read-Only Administrator can't read admin roles or profile schemas.
+            print(f"  {kind}: not allowed to read, left out ({e})", file=sys.stderr)
+            skipped.append(Skipped(kind, "(all)", "this admin or token isn't allowed to read it (HTTP 403)"))
+            continue
         print(f"  {kind}: {len(f)} found, {len(s)} skipped", file=sys.stderr)
         found += f
         skipped += s
@@ -105,10 +116,16 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
 
     print(f"Reading {args.org_url} ...", file=sys.stderr)
     try:
-        found, skipped = run(client, _kinds(args.include, args.exclude))
+        kinds = _kinds(args.include, args.exclude)
+        state = load_state(args.state) if args.state else None
+        found, skipped = run(client, kinds)
     except OktaError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    if state is not None:
+        managed = [f for f in found if is_managed(f, state)]
+        found = [f for f in found if f not in managed]
+        print(f"  {len(managed)} already in {args.state}, left out", file=sys.stderr)
 
     Path(args.out).write_text(import_blocks(found))
     print(f"Wrote {len(found)} import blocks to {args.out}", file=sys.stderr)

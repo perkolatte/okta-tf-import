@@ -38,6 +38,11 @@ DEFAULT_SCOPES = (
     "okta.authenticators.read",
     "okta.idps.read",
     "okta.users.read",
+    "okta.roles.read",
+    "okta.schemas.read",
+    "okta.userTypes.read",
+    "okta.profileMappings.read",
+    "okta.deviceAssurance.read",
 )
 
 # (url, form fields, extra headers) -> (status, parsed JSON body, lower-cased response headers)

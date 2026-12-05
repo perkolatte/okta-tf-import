@@ -30,6 +30,10 @@ class OktaError(Exception):
     """Raised when Okta returns an error the client can't recover from."""
 
 
+class OktaForbidden(OktaError):
+    """Okta returned 403: this admin or token isn't allowed to read the endpoint."""
+
+
 class Auth(Protocol):
     def headers(self, url: str) -> dict[str, str]:
         """Auth headers for a GET of `url`."""
@@ -120,32 +124,50 @@ class OktaClient:
             self._sleep(min(max(wait, 1.0), 60.0))
         raise OktaError(f"Rate limited too many times: {url}")
 
-    def get_one(self, path: str) -> dict | None:
-        """GET a single object; None if Okta says it's missing or hidden from this admin (404/403)."""
+    def get_one(self, path: str, forbidden_ok: bool = True) -> dict | None:
+        """GET a single object; None if Okta says it's missing (404) or, unless
+        `forbidden_ok` is False, hidden from this admin (403)."""
         url = self.org_url + path
         resp = self._get(url)
+        if resp.status == 403 and not forbidden_ok:
+            raise OktaForbidden(_error_message(resp, url))
         if resp.status in (403, 404):
             return None
         if resp.status >= 400:
             raise OktaError(_error_message(resp, url))
         return json.loads(resp.body)
 
-    def get_all(self, path: str, params: dict[str, str] | None = None) -> list[dict]:
-        """GET every page of a list endpoint and return all items."""
-        url = self.org_url + path
+    def get_all(self, path: str, params: dict[str, str] | None = None, key: str | None = None) -> list[dict]:
+        """GET every page of a list endpoint and return all items.
+
+        Most endpoints return a JSON list and page with a Link header. The IAM
+        endpoints (/api/v1/iam/...) return an object with the list under `key`
+        and the next page in `_links.next.href`.
+        """
+        url: str | None = self.org_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
         items: list[dict] = []
         while url:
             resp = self._get(url)
+            if resp.status == 403:
+                raise OktaForbidden(_error_message(resp, url))
             if resp.status >= 400:
                 raise OktaError(_error_message(resp, url))
             page = json.loads(resp.body or b"[]")
+            nxt = next_link(resp.headers.get("link"))
+            if key is not None and isinstance(page, dict):
+                nxt = nxt or page.get("_links", {}).get("next", {}).get("href")
+                page = page.get(key, [])
             if not isinstance(page, list):
                 raise OktaError(f"Expected a list from {url}, got {type(page).__name__}")
             items.extend(page)
-            url = next_link(resp.headers.get("link"))
+            url = nxt
         return items
+
+    def path_of(self, href: str) -> str:
+        """The path of an absolute URL Okta returned in `_links`, for get_one/get_all."""
+        return urllib.parse.urlsplit(href).path
 
 
 def _error_message(resp: Response, url: str) -> str:
