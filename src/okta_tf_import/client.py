@@ -35,6 +35,27 @@ class OktaForbidden(OktaError):
     """Okta returned 403: this admin or token isn't allowed to read the endpoint."""
 
 
+class OktaFeatureUnavailable(OktaForbidden):
+    """Okta says the org doesn't have the feature (errorCode E0000015), e.g. group
+    owners without Identity Governance. Okta sends this as a 401 or a 403."""
+
+
+FEATURE_UNAVAILABLE = "E0000015"
+
+
+def _denied(resp: Response, url: str) -> OktaForbidden | None:
+    """The exception for a response that refuses access, or None."""
+    if resp.status not in (401, 403):
+        return None
+    try:
+        code = json.loads(resp.body).get("errorCode")
+    except (ValueError, AttributeError):
+        code = None
+    if code == FEATURE_UNAVAILABLE:
+        return OktaFeatureUnavailable(_error_message(resp, url))
+    return OktaForbidden(_error_message(resp, url)) if resp.status == 403 else None
+
+
 class Auth(Protocol):
     def headers(self, url: str) -> dict[str, str]:
         """Auth headers for a GET of `url`."""
@@ -142,9 +163,10 @@ class OktaClient:
         `forbidden_ok` is False, hidden from this admin (403)."""
         url = self.org_url + path
         resp = self._get(url)
-        if resp.status == 403 and not forbidden_ok:
-            raise OktaForbidden(_error_message(resp, url))
-        if resp.status in (403, 404):
+        denied = _denied(resp, url)
+        if denied is not None and not forbidden_ok:
+            raise denied
+        if denied is not None or resp.status == 404:
             return None
         if resp.status >= 400:
             raise OktaError(_error_message(resp, url))
@@ -163,8 +185,9 @@ class OktaClient:
         items: list[dict] = []
         while url:
             resp = self._get(url)
-            if resp.status == 403:
-                raise OktaForbidden(_error_message(resp, url))
+            denied = _denied(resp, url)
+            if denied is not None:
+                raise denied
             if resp.status >= 400:
                 raise OktaError(_error_message(resp, url))
             page = json.loads(resp.body or b"[]")

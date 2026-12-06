@@ -308,6 +308,20 @@ def group_memberships(client: OktaClient) -> Result:
     return found, skipped
 
 
+def group_owners(client: OktaClient) -> Result:
+    """Owners of Okta groups (users or groups). Needs Okta Identity Governance;
+    without it Okta refuses the first request and the kind is skipped."""
+    found = []
+    for g in client.get_all("/api/v1/groups"):
+        if g.get("type") != "OKTA_GROUP":
+            continue
+        name = g.get("profile", {}).get("name", g["id"])
+        for o in client.get_all(f"/api/v1/groups/{g['id']}/owners"):
+            owner = o.get("displayName") or o["id"]
+            found.append(Found("okta_group_owner", f"{g['id']}/{o['id']}", f"{name} - {owner}"))
+    return found, []
+
+
 def authenticators(client: OktaClient) -> Result:
     """Authenticators always exist; Terraform manages their settings and status."""
     return [
@@ -697,6 +711,7 @@ def org_settings(client: OktaClient) -> Result:
 COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "groups": groups,
     "group_rules": group_rules,
+    "group_owners": group_owners,
     "apps": apps,
     "app_group_assignments": app_group_assignments,
     "app_api_scopes": app_api_scopes,
@@ -738,6 +753,7 @@ OPT_IN = {"users", "group_memberships", "app_users"}
 KIND_SCOPES: dict[str, tuple[str, ...]] = {
     "groups": ("okta.groups.read",),
     "group_rules": ("okta.groups.read",),
+    "group_owners": ("okta.groups.read",),
     "apps": ("okta.apps.read",),
     "app_group_assignments": ("okta.apps.read",),
     "app_api_scopes": ("okta.apps.read", "okta.appGrants.read"),
@@ -774,3 +790,55 @@ KIND_SCOPES: dict[str, tuple[str, ...]] = {
 def scopes_for(kinds: list[str]) -> tuple[str, ...]:
     """The OAuth scopes needed to read these kinds, without duplicates, in a stable order."""
     return tuple(dict.fromkeys(s for k in kinds for s in KIND_SCOPES[k]))
+
+
+# Resource types each kind produces. Used to split generated config into one
+# file per kind; resource types not listed go to other.tf.
+KIND_TYPES: dict[str, tuple[str, ...]] = {
+    "groups": ("okta_group",),
+    "group_rules": ("okta_group_rule",),
+    "group_owners": ("okta_group_owner",),
+    "apps": (*APP_TYPES.values(), "okta_app_swa", "okta_app_three_field"),
+    "app_group_assignments": ("okta_app_group_assignments",),
+    "app_api_scopes": ("okta_app_oauth_api_scope",),
+    "policies": tuple(t for t in POLICY_TYPES.values() if t) + ("okta_policy_profile_enrollment_apps",),
+    "policy_rules": tuple(RULE_TYPES.values()),
+    "network_zones": ("okta_network_zone",),
+    "auth_servers": ("okta_auth_server", "okta_auth_server_default"),
+    "auth_server_scopes": ("okta_auth_server_scope",),
+    "auth_server_claims": ("okta_auth_server_claim",),
+    "auth_server_policies": ("okta_auth_server_policy", "okta_auth_server_policy_rule"),
+    "authenticators": ("okta_authenticator",),
+    "identity_providers": ("okta_idp_oidc", "okta_idp_saml", "okta_idp_social", "okta_idp_saml_key"),
+    "device_assurance": tuple(DEVICE_ASSURANCE_TYPES.values()),
+    "admin_roles": (
+        "okta_group_role",
+        "okta_user_admin_roles",
+        "okta_app_oauth_role_assignment",
+        "okta_admin_role_custom",
+        "okta_resource_set",
+        "okta_admin_role_custom_assignments",
+    ),
+    "schema_properties": (
+        "okta_user_schema_property",
+        "okta_group_schema_property",
+        "okta_app_user_schema_property",
+    ),
+    "profile_mappings": ("okta_profile_mapping",),
+    "user_types": ("okta_user_type",),
+    "linked_objects": ("okta_link_definition",),
+    "trusted_origins": ("okta_trusted_origin",),
+    "hooks": ("okta_event_hook", "okta_inline_hook"),
+    "log_streams": ("okta_log_stream",),
+    "behaviors": (*BEHAVIOR_TYPES.values(), "okta_behavior"),
+    "brands": ("okta_brand", "okta_theme", "okta_email_customization", "okta_domain", "okta_email_domain"),
+    "sms_templates": ("okta_template_sms",),
+    "email_servers": ("okta_email_smtp_server",),
+    "captchas": ("okta_captcha", "okta_captcha_org_wide_settings"),
+    "org_settings": tuple(t for t, *_ in ORG_SINGLETONS),
+    "users": ("okta_user",),
+    "group_memberships": ("okta_group_memberships",),
+    "app_users": ("okta_app_user",),
+}
+
+TYPE_KIND = {t: kind for kind, types in KIND_TYPES.items() for t in types}

@@ -20,6 +20,7 @@ class FakeOkta:
         self.rate_limit_next = 0  # number of upcoming calls that return 429
         self.calls: list[str] = []
         self.forbidden: set[str] = set()  # paths that return 403
+        self.errors: dict[str, tuple[int, dict]] = {}  # path -> (status, error body)
 
     def __call__(self, url: str, headers: dict[str, str]) -> Response:
         self.calls.append(url)
@@ -34,6 +35,9 @@ class FakeOkta:
         after = int(query.pop("after", 0)) if query.get("after", "0").isdigit() else 0
         query.pop("limit", None)
         key = parsed.path + ("?" + urlencode(sorted(query.items())) if query else "")
+        if key in self.errors:
+            status, body = self.errors[key]
+            return Response(status, {}, json.dumps(body).encode())
         if key in self.forbidden:
             return Response(403, {}, b'{"errorSummary": "You do not have permission to perform the requested action"}')
         if key not in self.data:
@@ -254,6 +258,10 @@ SAMPLE_ORG: dict[str, list[dict]] = {
         {"id": "dae2", "name": "Windows laptops", "platform": "WINDOWS"},
         {"id": "dae3", "name": "Future platform", "platform": "VISIONOS"},
     ],
+    # Group owners (needs Okta Identity Governance)
+    "/api/v1/groups/00g2/owners": [{"id": "00u1", "type": "USER", "displayName": "Ada Lovelace"}],
+    "/api/v1/groups/00g3/owners": [],
+    "/api/v1/groups/00g5/owners": [{"id": "00g3", "type": "GROUP", "displayName": "IT - Admins"}],
     # App details
     "/api/v1/apps/0oa2/grants": [],
     "/api/v1/apps/0oaB/grants": [{"id": "oag1", "scopeId": "okta.groups.read", "issuer": ORG}],

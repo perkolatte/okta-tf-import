@@ -14,6 +14,7 @@ Terraform 1.5+ can generate configuration for existing resources, but it needs a
 |---|---|
 | `groups` | `okta_group` (Okta-mastered groups only) |
 | `group_rules` | `okta_group_rule` |
+| `group_owners` | `okta_group_owner` (needs Okta Identity Governance; skipped in orgs without it) |
 | `apps` | `okta_app_oauth`, `okta_app_saml`, `okta_app_swa`, `okta_app_three_field`, `okta_app_auto_login`, `okta_app_bookmark`, `okta_app_basic_auth` |
 | `app_group_assignments` | `okta_app_group_assignments` (apps with at least one group) |
 | `app_api_scopes` | `okta_app_oauth_api_scope` (Okta API scopes granted to OIDC and service apps) |
@@ -65,9 +66,12 @@ okta-tf-import --org-url https://your-org.okta.com --provider-file provider.tf
 
 terraform init
 terraform plan -generate-config-out=generated.tf
+
+# Fix what Terraform can't generate on its own (see below), one file per kind
+okta-tf-import --org-url https://your-org.okta.com --fix-generated generated.tf --split
 ```
 
-Review `generated.tf`, move what you want to keep into your configuration, then `terraform apply` to record the imports in state. Nothing in Okta changes during import.
+Review the generated files, keep what you want, then `terraform apply` to record the imports in state. Nothing in Okta changes during import.
 
 Options:
 
@@ -75,9 +79,12 @@ Options:
 --out FILE             where to write import blocks (default imports.tf)
 --provider-file FILE   also write a provider block for the org
 --include KINDS        only these kinds, comma-separated (see --list-kinds);
-                       users and group_memberships are only read when named here
+                       users, group_memberships and app_users are only read when named here
 --exclude KINDS        skip these kinds
 --state FILE           leave out objects this Terraform state already manages
+--check                with --state: list what Terraform doesn't manage, write nothing
+--fix-generated FILE   clean up config from terraform plan -generate-config-out
+--split                with --fix-generated: one generated_<kind>.tf per kind
 --token-env NAME       environment variable with the token (default OKTA_API_TOKEN)
 ```
 
@@ -93,6 +100,17 @@ okta-tf-import --org-url https://your-org.okta.com --state current-state.json
 ```
 
 `terraform show -json` output works too, including resources in modules. Nested objects (policy rules, schema properties, role assignments, ...) are matched on their parent IDs as well, so a rule with the same ID under a different policy isn't mistaken for a managed one.
+
+### Find objects created outside Terraform
+
+Once the org is in Terraform, `--check` reports anything created in the Admin Console since:
+
+```sh
+terraform state pull > state.json
+okta-tf-import --org-url https://your-org.okta.com --state state.json --check
+```
+
+It prints each unmanaged object and exits with status 3, or 0 if there's nothing to report (1 means an error, 2 a usage mistake). Run it on a schedule in CI to catch changes made outside code review. Use the same `--include` and `--exclude` as your imports so kinds you leave out on purpose aren't reported.
 
 ### OAuth service app (recommended by Okta)
 
@@ -148,31 +166,31 @@ Against a fresh Okta Integrator Free Plan org with objects created by Terraform:
 - **Custom attributes:** a user attribute, a group attribute and an app user attribute.
 - **Org settings:** a user type, a linked object, a trusted origin, an event hook, an inline hook, a velocity behavior, a user assigned to an app directly, and the org's brand, theme and settings.
 
-Log streams, custom SMS templates, CAPTCHAs, custom domains, email domains, email customizations and SMTP servers are covered by unit tests only: an Integrator org can't create most of them.
+Group owners, log streams, custom SMS templates, CAPTCHAs, custom domains, email domains, email customizations and SMTP servers are covered by unit tests only: an Integrator org can't create most of them. Group owners need Okta Identity Governance. In an org without it, Okta refuses with error E0000015 and okta-tf-import skips the kind.
 
 Results:
 
 - With every kind included (except `users`), okta-tf-import wrote 102 import blocks and skipped every Okta-owned object with a reason. The 102 include the default authorization server, the 6 authenticators, the super admin's roles, the service app's role, the profile mappings Okta creates for each app and IdP, and Okta's default behaviors.
-- `terraform plan -generate-config-out` imported all 102. After the steps under [After generating config](#after-generating-config) and one `terraform apply`, a second `terraform plan` showed no changes.
+- `terraform plan -generate-config-out` imported all 102. After `--fix-generated --split`, with no hand edits, one `terraform apply` imported them all, and a second `terraform plan` showed no changes.
+- `--check` against the test objects' own state listed the 56 objects that state doesn't manage and exited 3. Against the state after import it reported nothing and exited 0.
 - Run again with `--state` pointing at that state, it wrote 0 import blocks. Pointed at the state of the Terraform that created the test objects, it left out exactly those objects.
 - A Read-Only Administrator OAuth service app, with and without DPoP, produced the same import blocks as a super admin API token, minus the kinds Okta doesn't let that role read (see above), which it reports as skipped.
 
 ## After generating config
 
-Some values can't be read back from Okta, and some provider defaults aren't set on import. Check these before you apply:
+Some values can't be read back from Okta, and some provider defaults aren't set on import. `--fix-generated` handles three of them, in place or, with `--split`, while writing one file per kind:
 
-- **Identity provider secrets.** `okta_idp_oidc` and `okta_idp_social` need `client_secret` (or `client_secret_wo`), which the generated config leaves empty. `okta_idp_oidc` fails to plan without it. `okta_idp_social` plans, but Okta rejects the apply ("clientSecret cannot be left blank"), so nothing is changed.
-- **`okta_authenticator`.** The first plan sets `legacy_ignore_name`, `provider_hostname` and `provider_user_name_template` to their defaults. For built-in authenticators the provider doesn't send these to Okta, so this only updates state. But the update call itself fails for an inactive Phone authenticator in an org without a telephony provider. Add this to each `okta_authenticator` block until the provider sets the defaults on import:
+- **Identity provider secrets.** Okta never returns the `client_secret` of an `okta_idp_oidc` or `okta_idp_social`. `okta_idp_oidc` fails to plan without it, and Okta rejects an `okta_idp_social` apply with it blank. `--fix-generated` points it at a sensitive variable, like `var.idp_oidc_partner_client_secret`, and adds the `variable` block. Set it with `TF_VAR_idp_oidc_partner_client_secret`.
+- **`okta_authenticator`.** The provider doesn't set `legacy_ignore_name`, `provider_hostname` and `provider_user_name_template` on import. The first plan would set them, and that update fails for an inactive Phone authenticator in an org without a telephony provider. `--fix-generated` adds a `lifecycle { ignore_changes = [...] }` for them.
+- **`okta_resource_set`.** The provider doesn't read `resources` on import, so the generated config has none and fails to plan. `--fix-generated` looks them up in Okta and fills them in, as API URLs, or as ORNs if some resource has no URL. The provider fix is in review: [okta/terraform-provider-okta#3057](https://github.com/okta/terraform-provider-okta/pull/3057).
 
-  ```hcl
-  lifecycle {
-    ignore_changes = [legacy_ignore_name, provider_hostname, provider_user_name_template]
-  }
-  ```
+`--fix-generated` only changes what's still unfixed, so running it twice is safe. With `--split` it won't overwrite existing `generated_*.tf` files, and it removes the original file so Terraform doesn't see every resource twice.
 
-- **`okta_app_oauth`.** The first plan sets `omit_secret`, `refresh_token_leeway`, `refresh_token_rotation` and `skip_authentication_policy`. Applying that is harmless, and the plan after it is empty. The provider fix is in review: [okta/terraform-provider-okta#3050](https://github.com/okta/terraform-provider-okta/pull/3050).
-- **`okta_resource_set`.** The generated config leaves `resources` empty, because the provider only reads it back when it's already in your config. Fill in the resources the set covers, as API URLs like `https://your-org.okta.com/api/v1/groups/00g...` (`GET /api/v1/iam/resource-sets/{id}/resources` lists them). Then the first apply records them and changes nothing in Okta. The provider fix is in review: [okta/terraform-provider-okta#3057](https://github.com/okta/terraform-provider-okta/pull/3057).
-- **`okta_idp_saml`, `okta_idp_oidc`, `okta_idp_social`, `okta_app_user_schema_property`, `okta_policy_rule_profile_enrollment`.** The first plan may set values like `issuer_mode`, `status`, `protocol_type`, `permissions` or `user_type` to what Okta already has. Applying that is harmless.
+The first plan after that still shows a few in-place updates. Applying them is harmless and the next plan is empty:
+
+- **`okta_app_oauth`** sets `omit_secret`, `refresh_token_leeway`, `refresh_token_rotation` and `skip_authentication_policy`. The provider fix is in review: [okta/terraform-provider-okta#3050](https://github.com/okta/terraform-provider-okta/pull/3050).
+- **`okta_resource_set`** records the resources in state. Okta already has them, so nothing changes there.
+- **`okta_idp_saml`, `okta_idp_oidc`, `okta_idp_social`, `okta_app_user_schema_property`, `okta_policy_rule_profile_enrollment`** may set values like `issuer_mode`, `status`, `protocol_type`, `permissions` or `user_type` to what Okta already has.
 
 ## How it works
 
@@ -184,7 +202,7 @@ Some values can't be read back from Okta, and some provider defaults aren't set 
 
 ## Roadmap
 
-- Clean up generated HCL so the first plan is empty
+- Import "New ASN" behaviors once `okta_behavior_new_asn` is in a provider release
 
 ## Development
 
