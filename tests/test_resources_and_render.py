@@ -5,7 +5,7 @@ from fake_okta import ORG, SAMPLE_ORG, FakeOkta, client_for
 from okta_tf_import import cli
 from okta_tf_import.naming import Namer, slug
 from okta_tf_import.render import import_blocks, provider_block
-from okta_tf_import.resources import COLLECTORS, Found
+from okta_tf_import.resources import COLLECTORS, KIND_SCOPES, OPT_IN, Found, scopes_for
 
 
 def collect(kind):
@@ -144,9 +144,8 @@ def test_cli_end_to_end(tmp_path, capsys):
             str(out_file),
             "--provider-file",
             str(prov_file),
-            "--exclude",
-            "auth_servers,policy_rules,auth_server_scopes,auth_server_claims,auth_server_policies,"
-            "authenticators,identity_providers,device_assurance,admin_roles,schema_properties,profile_mappings",
+            "--include",
+            "groups,group_rules,apps,app_group_assignments,policies,network_zones",
         ],
         client=client_for(FakeOkta(SAMPLE_ORG)),
     )
@@ -347,3 +346,102 @@ def test_cli_leaves_out_objects_already_in_state(tmp_path, capsys):
     assert 'id = "00g2"' not in text and 'id = "00g3"' in text  # data sources don't count
     assert 'id = "00p2/0pr20"' not in text and 'id = "00p1/0pr11"' in text
     assert "2 already in" in capsys.readouterr().err
+
+
+def test_app_api_scopes_only_for_oauth_apps_with_grants():
+    found, _ = collect("app_api_scopes")
+    assert [(f.tf_type, f.import_id) for f in found] == [("okta_app_oauth_api_scope", "0oaB")]
+
+
+def test_app_users_are_direct_assignments_only_and_opt_in():
+    found, _ = collect("app_users")
+    assert [(f.import_id, f.label) for f in found] == [("0oa2/00u1", "Internal Portal - ada@example.com")]
+    assert "app_users" in OPT_IN
+
+
+def test_user_types_and_linked_objects():
+    types, _ = collect("user_types")
+    assert [(t.tf_type, t.import_id, t.label) for t in types] == [("okta_user_type", "oty2", "Contractor")]
+    links, _ = collect("linked_objects")
+    assert [(f.tf_type, f.import_id, f.label) for f in links] == [
+        ("okta_link_definition", "manager", "Manager / Reports")
+    ]
+
+
+def test_org_level_objects():
+    got = {}
+    skipped = []
+    for kind in (
+        "trusted_origins",
+        "hooks",
+        "log_streams",
+        "behaviors",
+        "brands",
+        "sms_templates",
+        "email_servers",
+        "captchas",
+        "org_settings",
+    ):
+        f, s = collect(kind)
+        got.update({(x.tf_type, x.import_id): x.label for x in f})
+        skipped += s
+    assert got == {
+        ("okta_trusted_origin", "tos1"): "Intranet",
+        ("okta_event_hook", "who1"): "User created to SIEM",
+        ("okta_inline_hook", "cal1"): "Token enrichment",
+        ("okta_log_stream", "0oxL"): "Splunk",
+        ("okta_behavior_anomalous_location", "bhv1"): "New Country",
+        ("okta_behavior", "bhv3"): "New Geo-Location",
+        ("okta_brand", "bnd1"): "Example Co",
+        ("okta_theme", "bnd1/the1"): "Example Co theme",
+        ("okta_email_customization", "oel1/bnd1/UserActivation"): "Example Co - UserActivation (en)",
+        ("okta_domain", "OcD1"): "login.example.com",
+        ("okta_email_domain", "OeD1"): "mail.example.com",
+        ("okta_template_sms", "cstm1"): "Branded code",
+        ("okta_email_smtp_server", "ems1"): "Corporate relay",
+        ("okta_captcha", "cap1"): "hCaptcha",
+        ("okta_captcha_org_wide_settings", "_"): "org-wide CAPTCHA",
+        ("okta_org_configuration", "_"): "org configuration",
+        ("okta_threat_insight_settings", "_"): "ThreatInsight",
+        ("okta_rate_limiting", "."): "rate limiting",
+    }
+    assert {(s.kind, s.label) for s in skipped} == {
+        ("behavior", "New ASN"),
+        ("domain", "dev-123456.okta.com"),
+        ("SMS template", "Default"),
+    }
+
+
+def test_org_settings_a_token_cannot_read_are_skipped():
+    fake = FakeOkta(SAMPLE_ORG)
+    fake.forbidden.add("/api/v1/threats/configuration")
+    found, skipped = COLLECTORS["org_settings"](client_for(fake))
+    assert "okta_threat_insight_settings" not in {f.tf_type for f in found}
+    assert [(s.label, s.reason) for s in skipped] == [("ThreatInsight", "not allowed to read it (HTTP 403)")]
+
+
+def test_no_org_wide_captcha_when_none_is_set():
+    data = {**SAMPLE_ORG, "/api/v1/org/captcha": {}}
+    found, _ = COLLECTORS["captchas"](client_for(FakeOkta(data)))
+    assert [f.tf_type for f in found] == ["okta_captcha"]
+
+
+def test_every_kind_has_scopes_and_oauth_asks_only_for_the_chosen_kinds():
+    assert set(KIND_SCOPES) == set(COLLECTORS)
+    assert scopes_for(["groups", "group_rules", "brands"]) == (
+        "okta.groups.read",
+        "okta.brands.read",
+        "okta.templates.read",
+        "okta.domains.read",
+        "okta.emailDomains.read",
+    )
+
+
+def test_email_servers_come_wrapped_or_bare():
+    for body in ({"email-servers": [{"id": "ems1", "alias": "Relay"}]}, [{"id": "ems1", "alias": "Relay"}]):
+        found, _ = COLLECTORS["email_servers"](client_for(FakeOkta({**SAMPLE_ORG, "/api/v1/email-servers": body})))
+        assert [(f.tf_type, f.import_id, f.label) for f in found] == [("okta_email_smtp_server", "ems1", "Relay")]
+    empty, _ = COLLECTORS["email_servers"](
+        client_for(FakeOkta({**SAMPLE_ORG, "/api/v1/email-servers": {"email-servers": []}}))
+    )
+    assert empty == []

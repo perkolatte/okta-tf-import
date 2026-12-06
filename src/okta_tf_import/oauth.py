@@ -27,23 +27,11 @@ import uuid
 from collections.abc import Callable
 
 from .client import OktaError, Response
+from .resources import COLLECTORS, scopes_for
 
-# Read-only scopes covering every resource kind this tool collects.
-DEFAULT_SCOPES = (
-    "okta.groups.read",
-    "okta.apps.read",
-    "okta.policies.read",
-    "okta.networkZones.read",
-    "okta.authorizationServers.read",
-    "okta.authenticators.read",
-    "okta.idps.read",
-    "okta.users.read",
-    "okta.roles.read",
-    "okta.schemas.read",
-    "okta.userTypes.read",
-    "okta.profileMappings.read",
-    "okta.deviceAssurance.read",
-)
+# Read-only scopes covering every resource kind this tool collects. The CLI
+# asks only for the scopes of the kinds being read (resources.scopes_for).
+DEFAULT_SCOPES = scopes_for(list(COLLECTORS))
 
 # (url, form fields, extra headers) -> (status, parsed JSON body, lower-cased response headers)
 Post = Callable[[str, dict[str, str], dict[str, str]], tuple[int, dict, dict[str, str]]]
@@ -201,6 +189,10 @@ class PrivateKeyJWTAuth:
             status, body, headers = self._request_token()
         if status != 200 or "access_token" not in body:
             detail = body.get("error_description") or body.get("error") or f"HTTP {status}"
+            if body.get("error") in ("invalid_scope", "consent_required"):
+                # Okta drops scopes the app wasn't granted and only fails when none
+                # are left, or for a scope name it doesn't know. It doesn't say which.
+                detail += f" Scopes requested: {self.scopes}. Grant them on the app's Okta API Scopes tab."
             raise OktaError(f"Could not get an access token from {self.token_url}: {detail}")
         token_type = body.get("token_type") or "Bearer"
         if not isinstance(token_type, str) or token_type.lower() not in ("bearer", "dpop"):

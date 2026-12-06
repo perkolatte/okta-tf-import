@@ -112,3 +112,41 @@ def test_rejects_files_that_are_not_state(tmp_path):
         load_state(write(tmp_path, {"hello": "world"}))
     with pytest.raises(OktaError, match="Could not read"):
         load_state(str(tmp_path / "missing.json"))
+
+
+def test_org_wide_settings_and_email_customizations(tmp_path):
+    def res(tf_type, attrs):
+        return {"mode": "managed", "type": tf_type, "instances": [{"attributes": attrs}]}
+
+    index = load_state(
+        write(
+            tmp_path,
+            {
+                "version": 4,
+                "resources": [
+                    # The provider stores its own ID for singletons, not the "." or "_" they import with.
+                    res("okta_rate_limiting", {"id": "rate_limiting"}),
+                    res(
+                        "okta_email_customization",
+                        {"id": "oel1", "brand_id": "bnd1", "template_name": "UserActivation"},
+                    ),
+                ],
+            },
+        )
+    )
+    assert is_managed(Found("okta_rate_limiting", ".", "rate limiting"), index)
+    assert not is_managed(Found("okta_threat_insight_settings", "_", "ThreatInsight"), index)
+    assert is_managed(Found("okta_email_customization", "oel1/bnd1/UserActivation", ""), index)
+    assert not is_managed(Found("okta_email_customization", "oel1/bnd1/ForgotPassword", ""), index)
+
+
+def test_a_behavior_managed_as_the_deprecated_okta_behavior_is_recognized(tmp_path):
+    state = {
+        "version": 4,
+        "resources": [
+            {"mode": "managed", "type": "okta_behavior", "instances": [{"attributes": {"id": "bhv1"}}]},
+        ],
+    }
+    index = load_state(write(tmp_path, state))
+    assert is_managed(Found("okta_behavior_anomalous_location", "bhv1", "New City"), index)
+    assert not is_managed(Found("okta_behavior_velocity", "bhv2", "Velocity"), index)

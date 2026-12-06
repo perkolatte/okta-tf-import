@@ -254,4 +254,53 @@ SAMPLE_ORG: dict[str, list[dict]] = {
         {"id": "dae2", "name": "Windows laptops", "platform": "WINDOWS"},
         {"id": "dae3", "name": "Future platform", "platform": "VISIONOS"},
     ],
+    # App details
+    "/api/v1/apps/0oa2/grants": [],
+    "/api/v1/apps/0oaB/grants": [{"id": "oag1", "scopeId": "okta.groups.read", "issuer": ORG}],
+    "/api/v1/apps/0oa2/users": [
+        {"id": "00u1", "scope": "USER", "credentials": {"userName": "ada@example.com"}},
+        {"id": "00u2", "scope": "GROUP", "credentials": {"userName": "grace@example.com"}},
+    ],
+    **{f"/api/v1/apps/{a}/users": [] for a in ("0oa3", "0oa4", "0oa5", "0oa6", "0oa7", "0oaA", "0oaB")},
+    # Org-level settings
+    "/api/v1/meta/schemas/user/linkedObjects": [
+        {"primary": {"name": "manager", "title": "Manager"}, "associated": {"name": "reports", "title": "Reports"}},
+    ],
+    "/api/v1/trustedOrigins": [{"id": "tos1", "name": "Intranet"}],
+    "/api/v1/eventHooks": [{"id": "who1", "name": "User created to SIEM"}],
+    "/api/v1/inlineHooks": [{"id": "cal1", "name": "Token enrichment"}],
+    "/api/v1/logStreams": [{"id": "0oxL", "name": "Splunk"}],
+    "/api/v1/behaviors": [
+        {"id": "bhv1", "name": "New Country", "type": "ANOMALOUS_LOCATION"},
+        {"id": "bhv2", "name": "New ASN", "type": "NEW_ASN"},
+        {
+            "id": "bhv3",
+            "name": "New Geo-Location",
+            "type": "ANOMALOUS_LOCATION",
+            "settings": {"granularity": "LAT_LONG", "radiusKilometers": 20.0},
+        },
+    ],
+    "/api/v1/brands": [{"id": "bnd1", "name": "Example Co", "isDefault": True}],
+    "/api/v1/brands/bnd1/themes": [{"id": "the1"}],
+    "/api/v1/brands/bnd1/templates/email": [{"name": "UserActivation"}, {"name": "ForgotPassword"}],
+    "/api/v1/brands/bnd1/templates/email/UserActivation/customizations": [{"id": "oel1", "language": "en"}],
+    "/api/v1/brands/bnd1/templates/email/ForgotPassword/customizations": [],
+    # Domains come wrapped in an object.
+    "/api/v1/domains": {
+        "domains": [
+            {"id": "default", "domain": "dev-123456.okta.com"},
+            {"id": "OcD1", "domain": "login.example.com"},
+        ]
+    },
+    "/api/v1/email-domains": [{"id": "OeD1", "domain": "mail.example.com"}],
+    "/api/v1/templates/sms": [
+        {"id": "default", "name": "Default"},
+        {"id": "cstm1", "name": "Branded code"},
+    ],
+    "/api/v1/email-servers": [{"id": "ems1", "alias": "Corporate relay"}],
+    "/api/v1/captchas": [{"id": "cap1", "name": "hCaptcha"}],
+    "/api/v1/org/captcha": {"captchaId": "cap1", "enabledPages": ["SIGN_IN"]},
+    "/api/v1/org": {"id": "00o1", "companyName": "Example Co"},
+    "/api/v1/threats/configuration": {"action": "audit"},
+    "/api/v1/rate-limit-settings/per-client": {"defaultMode": "ENFORCE"},
 }

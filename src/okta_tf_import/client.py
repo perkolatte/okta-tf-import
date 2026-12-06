@@ -6,6 +6,7 @@ function so tests can run against a fake Okta without a network.
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -109,11 +110,23 @@ class OktaClient:
         self._now = now
         self._max_retries = max_retries
 
+    def _send(self, url: str) -> Response:
+        resp = self._transport(url, {**self._headers, **self._auth.headers(url)})
+        if self._auth.should_retry(resp):  # e.g. Okta asked for a new DPoP nonce
+            resp = self._transport(url, {**self._headers, **self._auth.headers(url)})
+        return resp
+
     def _get(self, url: str) -> Response:
         for attempt in range(self._max_retries + 1):
-            resp = self._transport(url, {**self._headers, **self._auth.headers(url)})
-            if self._auth.should_retry(resp):
-                resp = self._transport(url, {**self._headers, **self._auth.headers(url)})
+            try:
+                resp = self._send(url)
+            # Connection reset, TLS or read timeout, DNS hiccup, body cut off mid-read.
+            except (OSError, http.client.HTTPException) as e:
+                # GETs are safe to repeat.
+                if attempt == self._max_retries:
+                    raise OktaError(f"Could not reach {url}: {e}") from e
+                self._sleep(2.0**attempt)
+                continue
             if resp.status != 429:
                 return resp
             if attempt == self._max_retries:

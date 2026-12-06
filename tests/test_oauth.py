@@ -203,3 +203,18 @@ def test_unexpected_token_type_is_an_okta_error():
         else:
             with pytest.raises(OktaError, match="token_type"):
                 auth.headers(ORG)
+
+
+def test_invalid_scope_error_lists_the_scopes_asked_for():
+    post = FakeTokenEndpoint(400, {"error": "invalid_scope", "error_description": "The requested scope is invalid."})
+    auth = PrivateKeyJWTAuth(ORG, "0oaSVC", PEM, scopes=("okta.groups.read",), post=post)
+    with pytest.raises(OktaError, match="Scopes requested: okta.groups.read. Grant them"):
+        auth.headers(ORG)
+
+
+def test_cli_asks_only_for_the_scopes_of_the_chosen_kinds(tmp_path, monkeypatch):
+    key = tmp_path / "k.pem"
+    key.write_bytes(PEM)
+    args = cli.parse_args(["--org-url", ORG, "--client-id", "0oaSVC", "--private-key-file", str(key)])
+    client = cli._client_from_args(args, ["network_zones", "hooks"])
+    assert client._auth.scopes == "okta.networkZones.read okta.eventHooks.read okta.inlineHooks.read"

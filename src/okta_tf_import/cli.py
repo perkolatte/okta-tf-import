@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import os
 import sys
 from collections.abc import Sequence
@@ -11,7 +12,7 @@ from pathlib import Path
 from . import __version__
 from .client import OktaClient, OktaError, OktaForbidden
 from .render import import_blocks, provider_block
-from .resources import COLLECTORS, OPT_IN, Found, Skipped
+from .resources import COLLECTORS, OPT_IN, Found, Skipped, scopes_for
 from .state import is_managed, load_state
 
 
@@ -29,7 +30,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--client-id", help="OAuth service app client ID (use instead of an API token)")
     p.add_argument("--private-key-file", help="PEM private key for the service app (private_key_jwt)")
     p.add_argument("--key-id", help="key ID (kid) of the service app's public key, if it has more than one")
-    p.add_argument("--scopes", help="space-separated OAuth scopes (default: the read-only scopes this tool needs)")
+    p.add_argument(
+        "--scopes", help="space-separated OAuth scopes (default: the read-only scopes the chosen kinds need)"
+    )
     p.add_argument("--out", default="imports.tf", help="file to write import blocks to (default: imports.tf)")
     p.add_argument("--provider-file", help="also write a provider config to this file, e.g. provider.tf")
     p.add_argument(
@@ -74,17 +77,17 @@ def run(client: OktaClient, kinds: list[str]) -> tuple[list[Found], list[Skipped
     return found, skipped
 
 
-def _client_from_args(args: argparse.Namespace) -> OktaClient | None:
+def _client_from_args(args: argparse.Namespace, kinds: list[str]) -> OktaClient | None:
     if args.client_id or args.private_key_file:
         if not (args.client_id and args.private_key_file):
             raise OktaError("--client-id and --private-key-file go together")
-        from .oauth import DEFAULT_SCOPES, PrivateKeyJWTAuth
+        from .oauth import PrivateKeyJWTAuth
 
         auth = PrivateKeyJWTAuth(
             args.org_url,
             args.client_id,
             Path(args.private_key_file).read_bytes(),
-            scopes=args.scopes.split() if args.scopes else DEFAULT_SCOPES,
+            scopes=args.scopes.split() if args.scopes else scopes_for(kinds),
             key_id=args.key_id,
         )
         return OktaClient(args.org_url, auth=auth)
@@ -100,9 +103,10 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
     if not args.org_url:
         print("error: --org-url is required", file=sys.stderr)
         return 2
+    kinds = _kinds(args.include, args.exclude)
     if client is None:
         try:
-            client = _client_from_args(args)
+            client = _client_from_args(args, kinds)
         except (OSError, OktaError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
@@ -116,10 +120,9 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
 
     print(f"Reading {args.org_url} ...", file=sys.stderr)
     try:
-        kinds = _kinds(args.include, args.exclude)
         state = load_state(args.state) if args.state else None
         found, skipped = run(client, kinds)
-    except OktaError as e:
+    except (OktaError, OSError, http.client.HTTPException) as e:  # e.g. the token request couldn't connect
         print(f"error: {e}", file=sys.stderr)
         return 1
     if state is not None:

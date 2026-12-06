@@ -58,11 +58,29 @@ def _parent_ids(attrs: dict) -> set[str]:
     return {v for k, v in attrs.items() if k.endswith("_id") and isinstance(v, str)}
 
 
+# Resource types that can manage the same Okta object: a behavior may already be
+# in state as the deprecated okta_behavior or as its per-type resource.
+SAME_OBJECT = [
+    {
+        "okta_behavior",
+        "okta_behavior_anomalous_location",
+        "okta_behavior_anomalous_device",
+        "okta_behavior_anomalous_ip",
+        "okta_behavior_velocity",
+    },
+]
+
+
 def is_managed(found: Found, index: StateIndex) -> bool:
-    candidates = index.get(found.tf_type, [])
+    types = next((group for group in SAME_OBJECT if found.tf_type in group), {found.tf_type})
+    candidates = [attrs for t in types for attrs in index.get(t, [])]
     if not candidates:
         return False
     import_id = found.import_id
+    if import_id in ("_", "."):
+        # An org-wide setting (okta_org_configuration, ...): one per org, whatever
+        # ID the provider stored after import.
+        return True
     if found.tf_type == "okta_group_memberships":
         import_id = import_id.removesuffix("/true")
     if found.tf_type == "okta_user_schema_property":
@@ -70,6 +88,13 @@ def is_managed(found: Found, index: StateIndex) -> bool:
         user_type, _, name = import_id.rpartition(".")
         return any(
             a.get("id") == name and (a.get("user_type") or "default") == (user_type or "default") for a in candidates
+        )
+    if found.tf_type == "okta_email_customization":
+        # "<customization id>/<brand id>/<template name>"
+        cid, brand_id, template = import_id.split("/", 2)
+        return any(
+            a.get("id") == cid and a.get("brand_id") == brand_id and a.get("template_name") == template
+            for a in candidates
         )
     *parents, own_id = import_id.split("/")
     for attrs in candidates:

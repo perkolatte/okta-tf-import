@@ -2,7 +2,7 @@
 
 Generate Terraform `import` blocks for the objects already in your Okta org, so you can bring an existing org under the [okta/okta](https://registry.terraform.io/providers/okta/okta/latest) provider without looking up every ID by hand.
 
-> **Status: early (v0.5).** Tested end to end against a real Okta org (see [Tested](#tested)). Review the output before applying.
+> **Status: early (v0.6).** Tested end to end against a real Okta org (see [Tested](#tested)). Review the output before applying.
 
 ## Why
 
@@ -16,6 +16,7 @@ Terraform 1.5+ can generate configuration for existing resources, but it needs a
 | `group_rules` | `okta_group_rule` |
 | `apps` | `okta_app_oauth`, `okta_app_saml`, `okta_app_swa`, `okta_app_three_field`, `okta_app_auto_login`, `okta_app_bookmark`, `okta_app_basic_auth` |
 | `app_group_assignments` | `okta_app_group_assignments` (apps with at least one group) |
+| `app_api_scopes` | `okta_app_oauth_api_scope` (Okta API scopes granted to OIDC and service apps) |
 | `policies` | `okta_policy_signon`, `okta_policy_password`, `okta_policy_mfa`, `okta_app_signon_policy`, `okta_policy_profile_enrollment`, `okta_policy_profile_enrollment_apps` |
 | `policy_rules` | `okta_policy_rule_signon`, `okta_policy_rule_password`, `okta_policy_rule_mfa`, `okta_app_signon_policy_rule`, `okta_policy_rule_profile_enrollment`, `okta_policy_rule_idp_discovery` (custom rules, including ones added to Okta's default policies) |
 | `network_zones` | `okta_network_zone` |
@@ -29,14 +30,30 @@ Terraform 1.5+ can generate configuration for existing resources, but it needs a
 | `admin_roles` | `okta_group_role`, `okta_user_admin_roles`, `okta_app_oauth_role_assignment`, `okta_admin_role_custom`, `okta_resource_set`, `okta_admin_role_custom_assignments` |
 | `schema_properties` | `okta_user_schema_property`, `okta_group_schema_property`, `okta_app_user_schema_property` (custom attributes) |
 | `profile_mappings` | `okta_profile_mapping` |
+| `user_types` | `okta_user_type` (all but the default type) |
+| `linked_objects` | `okta_link_definition` |
+| `trusted_origins` | `okta_trusted_origin` |
+| `hooks` | `okta_event_hook`, `okta_inline_hook` |
+| `log_streams` | `okta_log_stream` |
+| `behaviors` | `okta_behavior_anomalous_location`, `_anomalous_device`, `_anomalous_ip`, `okta_behavior_velocity`, `okta_behavior` (see below) |
+| `brands` | `okta_brand`, `okta_theme`, `okta_email_customization`, `okta_domain` (custom domains), `okta_email_domain` |
+| `sms_templates` | `okta_template_sms` (custom templates) |
+| `email_servers` | `okta_email_smtp_server` |
+| `captchas` | `okta_captcha`, `okta_captcha_org_wide_settings` |
+| `org_settings` | `okta_org_configuration`, `okta_threat_insight_settings`, `okta_rate_limiting` |
 | `users` (only with `--include`) | `okta_user` |
 | `group_memberships` (only with `--include`) | `okta_group_memberships` (all current members, `track_all_users`) |
+| `app_users` (only with `--include`) | `okta_app_user` (users assigned to an app directly, not through a group) |
 
-`users` and `group_memberships` are left out unless you name them in `--include`: large orgs have thousands of users, and many teams keep people out of Terraform on purpose. Groups filled by a group rule are skipped for `group_memberships`, so Terraform and the rule don't fight over the member list.
+`users`, `group_memberships` and `app_users` are left out unless you name them in `--include`: large orgs have thousands of users, and many teams keep people out of Terraform on purpose. Groups filled by a group rule are skipped for `group_memberships`, so Terraform and the rule don't fight over the member list.
 
-Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard, Workflows, ...) with their sign-in policies and profile mappings, the Everyone and Okta Administrators groups, groups pushed from AD/HR systems, system default policies, rules, zones, scopes and claims, the custom role and resource set Okta creates for Workflows, apps whose sign-on mode has no provider resource, and identity providers with no provider resource (smart card, identity verification vendors).
+Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard, Workflows, ...) with their sign-in policies and profile mappings, the Everyone and Okta Administrators groups, groups pushed from AD/HR systems, system default policies, rules, zones, scopes and claims, the custom role and resource set Okta creates for Workflows, apps whose sign-on mode has no provider resource, identity providers with no provider resource (smart card, identity verification vendors), the org's own okta.com domain, Okta's default SMS template, and behavior types with no provider resource (New ASN).
 
 Admin roles that come from a custom role are imported once, as `okta_admin_role_custom_assignments`, not again on each group. A user's roles that come through a group belong to that group's `okta_group_role`, so `okta_user_admin_roles` only covers roles assigned to the user directly. The one rule of a sign-up policy is imported even though Okta marks it `system`, because it holds all of the policy's settings.
+
+Okta creates a set of behavior detection rules (New City, New Device, Velocity, ...) in every org. They're imported because admins can change or delete them. A location behavior with a radius (New Geo-Location) is imported as the deprecated `okta_behavior`, because provider 8.0's `okta_behavior_anomalous_location` fails to read Okta's decimal radius. Security notification emails aren't imported: the provider reads them through an internal Okta API that only works with an API token.
+
+The generated config needs okta/okta provider 8.0 or later.
 
 ## Quick start
 
@@ -92,12 +109,14 @@ Set up the app in Okta:
 
 1. Create an **API Services** app, set client authentication to **Public key / Private key**, and add your public key.
 2. Optional: turn on **Require DPoP header in token requests**. okta-tf-import notices this from Okta's response, so there's no flag to set.
-3. Grant these Okta API scopes: `okta.groups.read`, `okta.apps.read`, `okta.policies.read`, `okta.networkZones.read`, `okta.authorizationServers.read`, `okta.authenticators.read`, `okta.idps.read`, `okta.users.read`, `okta.roles.read`, `okta.schemas.read`, `okta.userTypes.read`, `okta.profileMappings.read`, `okta.deviceAssurance.read`.
+3. Grant the Okta API scopes for the kinds you import. For everything:
+   `okta.groups.read`, `okta.apps.read`, `okta.appGrants.read`, `okta.policies.read`, `okta.networkZones.read`, `okta.authorizationServers.read`, `okta.authenticators.read`, `okta.idps.read`, `okta.deviceAssurance.read`, `okta.roles.read`, `okta.users.read`, `okta.schemas.read`, `okta.userTypes.read`, `okta.profileMappings.read`, `okta.linkedObjects.read`, `okta.trustedOrigins.read`, `okta.eventHooks.read`, `okta.inlineHooks.read`, `okta.logStreams.read`, `okta.behaviors.read`, `okta.brands.read`, `okta.templates.read`, `okta.domains.read`, `okta.emailDomains.read`, `okta.emailServers.read`, `okta.captchas.read`, `okta.orgs.read`, `okta.threatInsights.read`, `okta.rateLimits.read`.
+   okta-tf-import only asks for the scopes of the kinds it reads. Okta leaves out scopes the app wasn't granted, so a kind whose scope is missing gets HTTP 403 and is skipped with the reason printed.
 4. Assign the app the **Read-Only Administrator** role.
 
 A read-only admin can't see Okta's built-in apps (Okta returns 403). okta-tf-import treats a policy whose apps are all hidden this way as Okta-owned, so the output matches a super admin token run.
 
-A Read-Only Administrator also can't read admin role assignments or the user and group profile schemas. When Okta refuses (HTTP 403), okta-tf-import leaves out `admin_roles` and the user and group parts of `schema_properties`, and prints why. It doesn't stop the run. In testing, reading admin roles took a Super Administrator. The user and group schemas needed an Org Administrator. A custom admin role with `okta.iam.read` wasn't enough for either.
+A Read-Only Administrator also can't read admin role assignments, the user and group profile schemas, the API scopes granted to apps, linked objects, log streams or rate limit settings. When Okta refuses (HTTP 403), okta-tf-import leaves those out and prints why. It doesn't stop the run. In testing, reading admin roles took a Super Administrator. The user and group schemas needed an Org Administrator. A custom admin role with `okta.iam.read` wasn't enough for either.
 
 ## Example output
 
@@ -127,13 +146,16 @@ Against a fresh Okta Integrator Free Plan org with objects created by Terraform:
 - **Sign-up and devices:** a sign-up policy with an app, and a macOS device assurance policy.
 - **Admin roles:** a group with a standard admin role, and a custom role with a resource set assigned to a group.
 - **Custom attributes:** a user attribute, a group attribute and an app user attribute.
+- **Org settings:** a user type, a linked object, a trusted origin, an event hook, an inline hook, a velocity behavior, a user assigned to an app directly, and the org's brand, theme and settings.
+
+Log streams, custom SMS templates, CAPTCHAs, custom domains, email domains, email customizations and SMTP servers are covered by unit tests only: an Integrator org can't create most of them.
 
 Results:
 
-- With every kind included, okta-tf-import wrote 70 import blocks and skipped every Okta-owned object with a reason. The 70 include the default authorization server, the 6 authenticators, the super admin's roles, the service app's role and the profile mappings Okta creates for each app and IdP.
-- `terraform plan -generate-config-out` imported all 70. After the steps under [After generating config](#after-generating-config) and one `terraform apply`, a second `terraform plan` showed no changes.
+- With every kind included (except `users`), okta-tf-import wrote 102 import blocks and skipped every Okta-owned object with a reason. The 102 include the default authorization server, the 6 authenticators, the super admin's roles, the service app's role, the profile mappings Okta creates for each app and IdP, and Okta's default behaviors.
+- `terraform plan -generate-config-out` imported all 102. After the steps under [After generating config](#after-generating-config) and one `terraform apply`, a second `terraform plan` showed no changes.
 - Run again with `--state` pointing at that state, it wrote 0 import blocks. Pointed at the state of the Terraform that created the test objects, it left out exactly those objects.
-- A Read-Only Administrator OAuth service app, with and without DPoP, produced the same import blocks as a super admin API token. The exception is the admin roles and user/group attributes it isn't allowed to read, which it reports as skipped.
+- A Read-Only Administrator OAuth service app, with and without DPoP, produced the same import blocks as a super admin API token, minus the kinds Okta doesn't let that role read (see above), which it reports as skipped.
 
 ## After generating config
 
@@ -156,7 +178,7 @@ Some values can't be read back from Okta, and some provider defaults aren't set 
 
 - Uses only the Python standard library (OAuth needs the optional `cryptography` package).
 - Follows Okta's `Link: rel="next"` pagination.
-- On HTTP 429 it waits until `X-Rate-Limit-Reset`, then retries.
+- On HTTP 429 it waits until `X-Rate-Limit-Reset`, then retries. Dropped connections and timeouts are retried with backoff.
 - With OAuth, it signs a 5-minute client assertion (RS256), caches the access token, and refreshes it a minute before it expires.
 - With DPoP ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)), it generates an RSA key in memory for the run and signs a proof for the token request and for every API call. The proof for an API call includes a hash of the access token. If Okta asks for a nonce, it retries once with it. A copied access token is useless without that key, and the key is never written to disk.
 

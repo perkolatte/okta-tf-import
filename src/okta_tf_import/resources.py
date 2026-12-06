@@ -523,12 +523,183 @@ def device_assurance(client: OktaClient) -> Result:
     return found, skipped
 
 
+# --- App details ---------------------------------------------------------------
+
+
+def app_api_scopes(client: OktaClient) -> Result:
+    """Okta API scopes granted to OIDC and service apps (one resource per app)."""
+    found = []
+    app_list, _ = apps(client)
+    for app in app_list:
+        if app.tf_type == "okta_app_oauth" and client.get_all(f"/api/v1/apps/{app.import_id}/grants"):
+            found.append(Found("okta_app_oauth_api_scope", app.import_id, app.label))
+    return found, []
+
+
+def app_users(client: OktaClient) -> Result:
+    """Users assigned to an app directly. Users who get the app through a group
+    are covered by okta_app_group_assignments."""
+    found, skipped = [], []
+    for app in client.get_all("/api/v1/apps"):
+        if is_built_in_app(app):
+            continue
+        label = app.get("label", app["id"])
+        for u in client.get_all(f"/api/v1/apps/{app['id']}/users"):
+            if u.get("scope") == "GROUP":
+                continue
+            user_label = u.get("credentials", {}).get("userName") or u["id"]
+            found.append(Found("okta_app_user", f"{app['id']}/{u['id']}", f"{label} - {user_label}"))
+    return found, skipped
+
+
+# --- Directory extras --------------------------------------------------------------
+
+
+def user_types(client: OktaClient) -> Result:
+    """User types other than the default one, which always exists."""
+    found = [
+        Found("okta_user_type", t["id"], t.get("displayName") or t.get("name", t["id"]))
+        for t in client.get_all("/api/v1/meta/types/user")
+        if not t.get("default")
+    ]
+    return found, []
+
+
+def linked_objects(client: OktaClient) -> Result:
+    """Linked object definitions (manager/report and the like), imported by primary name."""
+    found = []
+    for lo in client.get_all("/api/v1/meta/schemas/user/linkedObjects"):
+        primary, associated = lo.get("primary", {}), lo.get("associated", {})
+        label = f"{primary.get('title') or primary['name']} / {associated.get('title') or associated.get('name')}"
+        found.append(Found("okta_link_definition", primary["name"], label))
+    return found, []
+
+
+# --- Org-level settings ------------------------------------------------------------
+
+
+def _simple(client: OktaClient, path: str, tf_type: str, name_key: str = "name", key: str | None = None) -> list[Found]:
+    return [Found(tf_type, o["id"], o.get(name_key) or o["id"]) for o in client.get_all(path, key=key)]
+
+
+def trusted_origins(client: OktaClient) -> Result:
+    return _simple(client, "/api/v1/trustedOrigins", "okta_trusted_origin"), []
+
+
+def hooks(client: OktaClient) -> Result:
+    found = _simple(client, "/api/v1/eventHooks", "okta_event_hook")
+    found += _simple(client, "/api/v1/inlineHooks", "okta_inline_hook")
+    return found, []
+
+
+def log_streams(client: OktaClient) -> Result:
+    return _simple(client, "/api/v1/logStreams", "okta_log_stream"), []
+
+
+# Behavior type -> resource (provider 8.0+; okta_behavior is deprecated).
+BEHAVIOR_TYPES = {
+    "ANOMALOUS_LOCATION": "okta_behavior_anomalous_location",
+    "ANOMALOUS_DEVICE": "okta_behavior_anomalous_device",
+    "ANOMALOUS_IP": "okta_behavior_anomalous_ip",
+    "VELOCITY": "okta_behavior_velocity",
+}
+
+
+def behaviors(client: OktaClient) -> Result:
+    """Behavior detection rules. Okta creates a set of these in every org, but
+    admins can change or delete them, so they're imported too."""
+    found, skipped = [], []
+    for b in client.get_all("/api/v1/behaviors"):
+        name = b.get("name", b["id"])
+        tf_type = BEHAVIOR_TYPES.get(b.get("type", ""))
+        if tf_type == "okta_behavior_anomalous_location" and "radiusKilometers" in b.get("settings", {}):
+            # Okta sends the radius as a decimal (20.0), which okta_behavior_anomalous_location
+            # fails to read (provider 8.0); the deprecated okta_behavior reads it fine.
+            tf_type = "okta_behavior"
+        if tf_type is None:
+            skipped.append(Skipped("behavior", name, f"type {b.get('type')} has no provider resource"))
+            continue
+        found.append(Found(tf_type, b["id"], name))
+    return found, skipped
+
+
+def brands(client: OktaClient) -> Result:
+    """Brands with their themes and customized emails, custom domains and email domains."""
+    found, skipped = [], []
+    for brand in client.get_all("/api/v1/brands"):
+        bid, bname = brand["id"], brand.get("name", brand["id"])
+        found.append(Found("okta_brand", bid, bname))
+        for theme in client.get_all(f"/api/v1/brands/{bid}/themes"):
+            found.append(Found("okta_theme", f"{bid}/{theme['id']}", f"{bname} theme"))
+        # Only templates an admin has customized have customizations.
+        for template in client.get_all(f"/api/v1/brands/{bid}/templates/email"):
+            tname = template["name"]
+            for c in client.get_all(f"/api/v1/brands/{bid}/templates/email/{tname}/customizations"):
+                label = f"{bname} - {tname} ({c.get('language', c['id'])})"
+                found.append(Found("okta_email_customization", f"{c['id']}/{bid}/{tname}", label))
+    for d in client.get_all("/api/v1/domains", key="domains"):
+        if d.get("id") == "default":
+            skipped.append(Skipped("domain", d.get("domain", "default"), "the org's own okta.com domain"))
+            continue
+        found.append(Found("okta_domain", d["id"], d.get("domain", d["id"])))
+    for d in client.get_all("/api/v1/email-domains"):
+        found.append(Found("okta_email_domain", d["id"], d.get("domain", d["id"])))
+    return found, skipped
+
+
+def sms_templates(client: OktaClient) -> Result:
+    found, skipped = [], []
+    for t in client.get_all("/api/v1/templates/sms"):
+        name = t.get("name", t["id"])
+        if t["id"] == "default":
+            skipped.append(Skipped("SMS template", name, "Okta's default template"))
+            continue
+        found.append(Found("okta_template_sms", t["id"], name))
+    return found, skipped
+
+
+def email_servers(client: OktaClient) -> Result:
+    # Documented as {"email-servers": [...]}; some orgs return a bare list.
+    return _simple(client, "/api/v1/email-servers", "okta_email_smtp_server", "alias", key="email-servers"), []
+
+
+def captchas(client: OktaClient) -> Result:
+    found = _simple(client, "/api/v1/captchas", "okta_captcha")
+    org_wide = client.get_one("/api/v1/org/captcha", forbidden_ok=False) or {}
+    if org_wide.get("captchaId"):
+        found.append(Found("okta_captcha_org_wide_settings", "_", "org-wide CAPTCHA"))
+    return found, []
+
+
+# Settings every org has exactly one of: (resource, import ID, label, path that proves read access).
+ORG_SINGLETONS = [
+    ("okta_org_configuration", "_", "org configuration", "/api/v1/org"),
+    ("okta_threat_insight_settings", "_", "ThreatInsight", "/api/v1/threats/configuration"),
+    ("okta_rate_limiting", ".", "rate limiting", "/api/v1/rate-limit-settings/per-client"),
+]
+
+
+def org_settings(client: OktaClient) -> Result:
+    """Org-wide settings that always exist. Each is checked first, so a token
+    that can't read one gets a skip instead of an import Terraform can't do."""
+    found, skipped = [], []
+    for tf_type, import_id, label, path in ORG_SINGLETONS:
+        try:
+            client.get_one(path, forbidden_ok=False)
+        except OktaForbidden:
+            skipped.append(Skipped("org setting", label, "not allowed to read it (HTTP 403)"))
+            continue
+        found.append(Found(tf_type, import_id, label))
+    return found, skipped
+
+
 # Order matters only for output readability.
 COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "groups": groups,
     "group_rules": group_rules,
     "apps": apps,
     "app_group_assignments": app_group_assignments,
+    "app_api_scopes": app_api_scopes,
     "policies": policies,
     "policy_rules": policy_rules,
     "network_zones": network_zones,
@@ -542,10 +713,64 @@ COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "admin_roles": admin_roles,
     "schema_properties": schema_properties,
     "profile_mappings": profile_mappings,
+    "user_types": user_types,
+    "linked_objects": linked_objects,
+    "trusted_origins": trusted_origins,
+    "hooks": hooks,
+    "log_streams": log_streams,
+    "behaviors": behaviors,
+    "brands": brands,
+    "sms_templates": sms_templates,
+    "email_servers": email_servers,
+    "captchas": captchas,
+    "org_settings": org_settings,
     "users": users,
     "group_memberships": group_memberships,
+    "app_users": app_users,
 }
 
 # Left out unless named in --include: large orgs have thousands of users, and
 # many teams keep users and memberships out of Terraform on purpose.
-OPT_IN = {"users", "group_memberships"}
+OPT_IN = {"users", "group_memberships", "app_users"}
+
+# Okta API scopes each kind reads with, for OAuth service apps. Only the scopes
+# for the chosen kinds are requested, so an app needs only what's actually used.
+KIND_SCOPES: dict[str, tuple[str, ...]] = {
+    "groups": ("okta.groups.read",),
+    "group_rules": ("okta.groups.read",),
+    "apps": ("okta.apps.read",),
+    "app_group_assignments": ("okta.apps.read",),
+    "app_api_scopes": ("okta.apps.read", "okta.appGrants.read"),
+    "policies": ("okta.policies.read", "okta.apps.read"),
+    "policy_rules": ("okta.policies.read", "okta.apps.read"),
+    "network_zones": ("okta.networkZones.read",),
+    "auth_servers": ("okta.authorizationServers.read",),
+    "auth_server_scopes": ("okta.authorizationServers.read",),
+    "auth_server_claims": ("okta.authorizationServers.read",),
+    "auth_server_policies": ("okta.authorizationServers.read",),
+    "authenticators": ("okta.authenticators.read",),
+    "identity_providers": ("okta.idps.read",),
+    "device_assurance": ("okta.deviceAssurance.read",),
+    "admin_roles": ("okta.roles.read", "okta.groups.read", "okta.users.read", "okta.apps.read"),
+    "schema_properties": ("okta.schemas.read", "okta.userTypes.read", "okta.apps.read"),
+    "profile_mappings": ("okta.profileMappings.read", "okta.apps.read", "okta.idps.read"),
+    "user_types": ("okta.userTypes.read",),
+    "linked_objects": ("okta.linkedObjects.read",),
+    "trusted_origins": ("okta.trustedOrigins.read",),
+    "hooks": ("okta.eventHooks.read", "okta.inlineHooks.read"),
+    "log_streams": ("okta.logStreams.read",),
+    "behaviors": ("okta.behaviors.read",),
+    "brands": ("okta.brands.read", "okta.templates.read", "okta.domains.read", "okta.emailDomains.read"),
+    "sms_templates": ("okta.templates.read",),
+    "email_servers": ("okta.emailServers.read",),
+    "captchas": ("okta.captchas.read",),
+    "org_settings": ("okta.orgs.read", "okta.threatInsights.read", "okta.rateLimits.read"),
+    "users": ("okta.users.read",),
+    "group_memberships": ("okta.groups.read",),
+    "app_users": ("okta.apps.read",),
+}
+
+
+def scopes_for(kinds: list[str]) -> tuple[str, ...]:
+    """The OAuth scopes needed to read these kinds, without duplicates, in a stable order."""
+    return tuple(dict.fromkeys(s for k in kinds for s in KIND_SCOPES[k]))
