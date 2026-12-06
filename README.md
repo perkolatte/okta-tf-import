@@ -171,7 +171,7 @@ Some values can't be read back from Okta, and some provider defaults aren't set 
   ```
 
 - **`okta_app_oauth`.** The first plan sets `omit_secret`, `refresh_token_leeway`, `refresh_token_rotation` and `skip_authentication_policy`. Applying that is harmless, and the plan after it is empty. The provider fix is in review: [okta/terraform-provider-okta#3050](https://github.com/okta/terraform-provider-okta/pull/3050).
-- **`okta_resource_set`.** The generated config leaves `resources` empty, because the provider only reads it back when it's already in your config. Fill in the resources the set covers, as API URLs like `https://your-org.okta.com/api/v1/groups/00g...` (`GET /api/v1/iam/resource-sets/{id}/resources` lists them). Then the first apply records them and changes nothing in Okta.
+- **`okta_resource_set`.** The generated config leaves `resources` empty, because the provider only reads it back when it's already in your config. Fill in the resources the set covers, as API URLs like `https://your-org.okta.com/api/v1/groups/00g...` (`GET /api/v1/iam/resource-sets/{id}/resources` lists them). Then the first apply records them and changes nothing in Okta. The provider fix is in review: [okta/terraform-provider-okta#3057](https://github.com/okta/terraform-provider-okta/pull/3057).
 - **`okta_idp_saml`, `okta_idp_oidc`, `okta_idp_social`, `okta_app_user_schema_property`, `okta_policy_rule_profile_enrollment`.** The first plan may set values like `issuer_mode`, `status`, `protocol_type`, `permissions` or `user_type` to what Okta already has. Applying that is harmless.
 
 ## How it works
