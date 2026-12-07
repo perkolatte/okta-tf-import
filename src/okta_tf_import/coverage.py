@@ -33,7 +33,7 @@ def okta_resource_schemas(schema: dict) -> dict:
         raise SchemaError("not the output of `terraform providers schema -json` (no provider_schemas)")
     for address, provider in providers.items():
         if address.endswith("/okta/okta") and isinstance(provider, dict):
-            resources = provider.get("resource_schemas") or {}
+            resources = provider.get("resource_schemas", {})
             if not isinstance(resources, dict) or not all(
                 isinstance(r, dict) and isinstance(r.get("block", {}), dict) for r in resources.values()
             ):
