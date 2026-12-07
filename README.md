@@ -52,7 +52,7 @@ Skipped, with the reason printed: Okta's built-in apps (Admin Console, Dashboard
 
 Admin roles that come from a custom role are imported once, as `okta_admin_role_custom_assignments`, not again on each group. A user's roles that come through a group belong to that group's `okta_group_role`, so `okta_user_admin_roles` only covers roles assigned to the user directly. The one rule of a sign-up policy is imported even though Okta marks it `system`, because it holds all of the policy's settings.
 
-Okta creates a set of behavior detection rules (New City, New Device, Velocity, ...) in every org. They're imported because admins can change or delete them. A location behavior with a radius (New Geo-Location) is imported as the deprecated `okta_behavior`, because provider 8.0's `okta_behavior_anomalous_location` fails to read Okta's decimal radius. Security notification emails aren't imported: the provider reads them through an internal Okta API that only works with an API token.
+Okta creates a set of behavior detection rules (New City, New Device, Velocity, ...) in every org. They're imported because admins can change or delete them. A location behavior with a radius (New Geo-Location) is imported as the deprecated `okta_behavior`, because provider 8.0's `okta_behavior_anomalous_location` fails to read Okta's decimal radius (fix: [okta/okta-sdk-golang#620](https://github.com/okta/okta-sdk-golang/pull/620)). Security notification emails aren't imported: the provider reads them through an internal Okta API that only works with an API token.
 
 The generated config needs okta/okta provider 8.0 or later.
 
@@ -85,6 +85,7 @@ Options:
 --check                with --state: list what Terraform doesn't manage, write nothing
 --fix-generated FILE   clean up config from terraform plan -generate-config-out
 --split                with --fix-generated: one generated_<kind>.tf per kind
+--coverage SCHEMA      compare with `terraform providers schema -json` output (- for stdin)
 --token-env NAME       environment variable with the token (default OKTA_API_TOKEN)
 ```
 
@@ -111,6 +112,8 @@ okta-tf-import --org-url https://your-org.okta.com --state state.json --check
 ```
 
 It prints each unmanaged object and exits with status 3, or 0 if there's nothing to report (1 means an error, 2 a usage mistake). Run it on a schedule in CI to catch changes made outside code review. Use the same `--include` and `--exclude` as your imports so kinds you leave out on purpose aren't reported.
+
+[`examples/drift-check.yml`](examples/drift-check.yml) is a ready-made GitHub Actions workflow that does this every weekday with a read-only OAuth service app. It fails the run when it finds something, so GitHub emails you, and lists the objects in the run summary. Copy it to `.github/workflows/`, then set the `OKTA_ORG_URL` and `OKTA_CLIENT_ID` variables, the `OKTA_PRIVATE_KEY` secret, and your backend's credentials.
 
 ### OAuth service app (recommended by Okta)
 
@@ -192,6 +195,18 @@ The first plan after that still shows a few in-place updates. Applying them is h
 - **`okta_resource_set`** records the resources in state. Okta already has them, so nothing changes there.
 - **`okta_idp_saml`, `okta_idp_oidc`, `okta_idp_social`, `okta_app_user_schema_property`, `okta_policy_rule_profile_enrollment`** may set values like `issuer_mode`, `status`, `protocol_type`, `permissions` or `user_type` to what Okta already has.
 
+`--fix-generated` leaves these alone on purpose. The provider doesn't record these attributes on import, so Terraform fills in its defaults. The only way to hide them would be `ignore_changes`, which would also hide real changes to things like `status` later. The two `client_secret` updates are real: they write the secret from your variable to Okta.
+
+### What it doesn't import
+
+To see which of the provider's resource types okta-tf-import covers, for the provider version you have installed:
+
+```sh
+terraform providers schema -json | okta-tf-import --coverage -
+```
+
+It lists the types it imports with deprecated types, the types whose objects it imports under another type (for example `okta_app_group_assignment` as `okta_app_group_assignments`), and every type it doesn't import. With provider 8.0.0 it imports 77 of 172. Most of the rest are Okta Identity Governance, settings Okta manages, or things you can't read back, like API tokens.
+
 ## How it works
 
 - Uses only the Python standard library (OAuth needs the optional `cryptography` package).
@@ -203,6 +218,8 @@ The first plan after that still shows a few in-place updates. Applying them is h
 ## Roadmap
 
 - Import "New ASN" behaviors once `okta_behavior_new_asn` is in a provider release
+- Import location behaviors with a radius as `okta_behavior_anomalous_location` instead of the deprecated `okta_behavior`, once the SDK fix reaches a provider release
+- Move org-wide CAPTCHA settings from the deprecated `okta_captcha_org_wide_settings` to `okta_org_captcha` (same import ID), after testing it in an org with a CAPTCHA
 
 ## Development
 

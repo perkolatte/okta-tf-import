@@ -1,0 +1,70 @@
+# Nightly check for Okta objects created outside Terraform (in the Admin Console,
+# by a script, by another team). The job fails when it finds any, so GitHub emails
+# you and the run summary lists them.
+#
+# Copy this file to .github/workflows/ in the repository that holds your Okta
+# Terraform configuration, then set:
+#   - Variables: OKTA_ORG_URL (https://your-org.okta.com), OKTA_CLIENT_ID
+#   - Secret:    OKTA_PRIVATE_KEY (the PEM private key of a read-only API service app;
+#                see "OAuth service app" in the okta-tf-import README for its scopes)
+#   - Whatever your Terraform backend needs to read state (see "Read Terraform state").
+name: Okta drift check
+
+on:
+  schedule:
+    - cron: "0 14 * * 1-5" # weekdays, 14:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false # keep `terraform state pull` output clean
+
+      - name: Read Terraform state
+        # Add your backend's credentials here, e.g. AWS OIDC for an S3 backend or
+        # TF_TOKEN_app_terraform_io for HCP Terraform.
+        run: |
+          terraform init -input=false
+          terraform state pull > state.json
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install okta-tf-import
+        run: pip install "okta-tf-import[oauth]==0.6.0"
+
+      - name: Find unmanaged objects
+        env:
+          OKTA_ORG_URL: ${{ vars.OKTA_ORG_URL }}
+          OKTA_CLIENT_ID: ${{ vars.OKTA_CLIENT_ID }}
+          OKTA_PRIVATE_KEY: ${{ secrets.OKTA_PRIVATE_KEY }}
+        run: |
+          key="$RUNNER_TEMP/okta-key.pem"
+          (umask 077 && printf '%s\n' "$OKTA_PRIVATE_KEY" > "$key")
+          set +e
+          # Use the same --include / --exclude as your imports, so kinds you leave
+          # out on purpose aren't reported.
+          okta-tf-import --org-url "$OKTA_ORG_URL" --client-id "$OKTA_CLIENT_ID" \
+            --private-key-file "$key" --state state.json --check > report.txt
+          status=$?
+          set -e
+          rm -f "$key"
+          cat report.txt
+          case $status in
+            0) echo "No Okta objects outside Terraform." >> "$GITHUB_STEP_SUMMARY" ;;
+            3) { echo '### Okta objects not managed by Terraform'; echo; echo '```'; cat report.txt; echo '```';
+                 echo; echo 'Import them (okta-tf-import --state state.json writes the import blocks) or delete them in Okta.';
+               } >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "okta-tf-import failed (exit $status); see the log." >> "$GITHUB_STEP_SUMMARY" ;;
+          esac
+          exit $status

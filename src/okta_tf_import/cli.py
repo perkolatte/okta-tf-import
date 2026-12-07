@@ -60,6 +60,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="with --fix-generated: write one generated_<kind>.tf per kind instead, and remove FILE",
     )
     p.add_argument("--list-kinds", action="store_true", help="print the resource kinds and exit")
+    p.add_argument(
+        "--coverage",
+        metavar="SCHEMA_JSON",
+        help="compare the imported resource types with `terraform providers schema -json` output (- for stdin)",
+    )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p.parse_args(argv)
 
@@ -124,6 +129,10 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
     if args.list_kinds:
         print("\n".join(f"{k} (only with --include)" if k in OPT_IN else k for k in COLLECTORS))
         return 0
+    if args.coverage:
+        from .coverage import main as coverage_main
+
+        return coverage_main(args.coverage)
     if args.fix_generated:
         if args.check or args.state:
             print("error: --fix-generated doesn't go with --check or --state", file=sys.stderr)
