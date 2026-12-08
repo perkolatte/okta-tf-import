@@ -1,0 +1,52 @@
+# Weekly run of the released package against the maintainer's Okta Integrator test org,
+# to catch Okta API changes between releases. Read-only: a Read-Only Administrator
+# OAuth service app, no state, no Terraform.
+#
+# Skipped until these are set (forks don't have them):
+#   - Variables: OKTA_ORG_URL, OKTA_CLIENT_ID
+#   - Secret:    OKTA_PRIVATE_KEY (the service app's PEM private key)
+name: Live test
+
+on:
+  schedule:
+    - cron: "17 15 * * 1" # Mondays, 15:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: vars.OKTA_ORG_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install the released package
+        run: pip install --no-cache-dir "okta-tf-import[oauth]"
+
+      - name: Generate import blocks for the test org
+        env:
+          OKTA_ORG_URL: ${{ vars.OKTA_ORG_URL }}
+          OKTA_CLIENT_ID: ${{ vars.OKTA_CLIENT_ID }}
+          OKTA_PRIVATE_KEY: ${{ secrets.OKTA_PRIVATE_KEY }}
+        run: |
+          key="$RUNNER_TEMP/okta-key.pem"
+          (umask 077 && printf '%s\n' "$OKTA_PRIVATE_KEY" > "$key")
+          set +e
+          okta-tf-import --org-url "$OKTA_ORG_URL" --client-id "$OKTA_CLIENT_ID" \
+            --private-key-file "$key" --out imports.tf > log.txt 2>&1
+          status=$?
+          set -e
+          rm -f "$key"
+          cat log.txt
+          blocks=$(grep -c '^import {' imports.tf || true)
+          {
+            echo "### okta-tf-import $(pip show okta-tf-import | sed -n 's/^Version: //p') against the test org"
+            echo
+            echo "Exit status $status, $blocks import blocks."
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$status" -eq 0 ] && [ "$blocks" -gt 0 ]

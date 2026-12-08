@@ -41,7 +41,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install okta-tf-import
-        run: pip install "okta-tf-import[oauth]==0.6.0"
+        run: pip install "okta-tf-import[oauth]==0.7.0"
 
       - name: Find unmanaged objects
         env:

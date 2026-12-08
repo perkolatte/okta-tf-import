@@ -2,7 +2,7 @@
 
 Generate Terraform `import` blocks for the objects already in your Okta org, so you can bring an existing org under the [okta/okta](https://registry.terraform.io/providers/okta/okta/latest) provider without looking up every ID by hand.
 
-> **Status: early (v0.6).** Tested end to end against a real Okta org (see [Tested](#tested)). Review the output before applying.
+> **Status: early (v0.7).** Tested end to end against a real Okta org (see [Tested](#tested)), and run weekly against it by the [live test](.github/workflows/live-test.yml). Review the output before applying.
 
 ## Why
 
