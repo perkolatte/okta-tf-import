@@ -4,7 +4,7 @@ from fake_okta import ORG, SAMPLE_ORG, FakeOkta, client_for
 
 from okta_tf_import import cli
 from okta_tf_import.fixup import fix_file, parse, render
-from okta_tf_import.resources import COLLECTORS, KIND_TYPES, TYPE_KIND
+from okta_tf_import.resources import COLLECTORS, KIND_TYPES, TYPE_KIND, Found
 
 FEATURE_OFF = (401, {"errorCode": "E0000015", "errorSummary": "You do not have permission to access the feature"})
 
@@ -377,3 +377,25 @@ def test_variables_declared_in_tf_json_are_reused(tmp_path):
     )
     fix_file(path, None)
     assert "variable " not in path.read_text()
+
+
+def test_name_filters_pick_objects_by_label(tmp_path, capsys):
+    out = tmp_path / "imports.tf"
+    args = ["--org-url", ORG, "--out", str(out), "--include", "groups"]
+    assert cli.main(args, client=client_for(FakeOkta(SAMPLE_ORG))) == 0
+    everything = out.read_text().count("import {")
+
+    assert cli.main(args + ["--name", "ENGINEERING"], client=client_for(FakeOkta(SAMPLE_ORG))) == 0
+    text = out.read_text()
+    assert text.count("import {") == 2  # "Engineering" and "engineering", case-insensitive
+    assert "IT - Admins" not in text
+
+    assert cli.main(args + ["--exclude-name", "eng*"], client=client_for(FakeOkta(SAMPLE_ORG))) == 0
+    assert out.read_text().count("import {") == everything - 2
+    assert "2 left out by --name/--exclude-name" in capsys.readouterr().err
+
+
+def test_name_patterns_are_repeatable_globs():
+    found = [Found("okta_group", "1", "dept-eng"), Found("okta_group", "2", "dept-test"), Found("okta_group", "3", "x")]
+    kept = cli.filter_by_name(found, ["dept-*", "x"], ["*test*"])
+    assert [f.import_id for f in kept] == ["1", "3"]

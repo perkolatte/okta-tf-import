@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import http.client
 import os
 import sys
@@ -40,6 +41,18 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="comma-separated resource kinds to include (see --list-kinds); users and group_memberships need this",
     )
     p.add_argument("--exclude", help="comma-separated resource kinds to skip")
+    p.add_argument(
+        "--name",
+        action="append",
+        metavar="GLOB",
+        help="only objects whose label matches this pattern, e.g. 'dept-*' (case-insensitive, repeatable)",
+    )
+    p.add_argument(
+        "--exclude-name",
+        action="append",
+        metavar="GLOB",
+        help="skip objects whose label matches this pattern (case-insensitive, repeatable)",
+    )
     p.add_argument(
         "--state",
         help="skip objects this Terraform state already manages (`terraform state pull` or `terraform show -json`)",
@@ -82,6 +95,20 @@ def _kinds(include: str | None, exclude: str | None) -> list[str]:
     if unknown:
         raise SystemExit(f"Unknown kind(s): {', '.join(unknown)}. Valid: {', '.join(COLLECTORS)}")
     return [k for k in chosen if k not in split(exclude)]
+
+
+def _label_matches(label: str, patterns: Sequence[str]) -> bool:
+    label = label.casefold()
+    return any(fnmatch.fnmatchcase(label, p.casefold()) for p in patterns)
+
+
+def filter_by_name(found: list[Found], names: Sequence[str] | None, exclude: Sequence[str] | None) -> list[Found]:
+    """Keep objects whose label matches a --name pattern (if any) and no --exclude-name pattern."""
+    return [
+        f
+        for f in found
+        if (not names or _label_matches(f.label, names)) and not (exclude and _label_matches(f.label, exclude))
+    ]
 
 
 def run(client: OktaClient, kinds: list[str]) -> tuple[list[Found], list[Skipped]]:
@@ -169,6 +196,10 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
     except (OktaError, OSError, http.client.HTTPException) as e:  # e.g. the token request couldn't connect
         print(f"error: {e}", file=sys.stderr)
         return 1
+    if args.name or args.exclude_name:
+        kept = filter_by_name(found, args.name, args.exclude_name)
+        print(f"  {len(found) - len(kept)} left out by --name/--exclude-name", file=sys.stderr)
+        found = kept
     if state is not None:
         managed = [f for f in found if is_managed(f, state)]
         found = [f for f in found if f not in managed]

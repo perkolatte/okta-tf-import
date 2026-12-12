@@ -81,6 +81,8 @@ Options:
 --include KINDS        only these kinds, comma-separated (see --list-kinds);
                        users, group_memberships and app_users are only read when named here
 --exclude KINDS        skip these kinds
+--name GLOB            only objects whose label matches, e.g. 'dept-*' (repeatable)
+--exclude-name GLOB    skip objects whose label matches (repeatable)
 --state FILE           leave out objects this Terraform state already manages
 --check                with --state: list what Terraform doesn't manage, write nothing
 --fix-generated FILE   clean up config from terraform plan -generate-config-out
@@ -90,6 +92,18 @@ Options:
 ```
 
 The token is only read from the environment, never from a flag, so it doesn't end up in your shell history.
+
+### Pick objects by name
+
+`--name` and `--exclude-name` filter on the label written above each import block (the group name, app label, policy name, and so on). Patterns are shell-style globs (`*`, `?`, `[abc]`), case-insensitive, and both flags can be given more than once:
+
+```sh
+# Only the department groups and their rules, but not the test ones
+okta-tf-import --org-url https://your-org.okta.com --include groups,group_rules \
+  --name 'dept-*' --exclude-name '*test*'
+```
+
+Nested objects carry their parent in the label (`Default Policy - Allow IT`, `Engineering - Ada Lovelace`), so `--name 'Default Policy*'` picks a policy and its rules together. With `--check`, the same filters limit what's reported.
 
 ### Orgs already partly in Terraform
 
