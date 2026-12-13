@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .client import OktaClient, OktaForbidden
+from .client import OktaClient, OktaError, OktaFeatureUnavailable, OktaForbidden
 
 
 @dataclass(frozen=True)
@@ -685,6 +685,80 @@ def captchas(client: OktaClient) -> Result:
     return found, []
 
 
+# Okta Identity Governance (OIG). These endpoints return {"data": [...]} and
+# page with _links.next. In an org without OIG they return 404 or E0000015.
+GOV = "/governance/api"
+
+
+def _gov_list(client: OktaClient, path: str, params: dict[str, str] | None = None, *, first: bool = False) -> list:
+    """List a governance endpoint. A 404 on the `first` call means the org has
+    no OIG; a 404 later means the object (e.g. an app) has nothing configured."""
+    try:
+        return client.get_all(GOV + path, params, key="data")
+    except OktaError as e:
+        if e.status != 404:
+            raise
+        if first:
+            raise OktaFeatureUnavailable(f"no Okta Identity Governance: {e}") from e
+        return []
+
+
+# Campaigns that have finished can't be changed, so there's nothing to manage.
+FINISHED_CAMPAIGN = {"COMPLETED", "ERROR", "CANCELED", "DELETED"}
+
+
+def access_certifications(client: OktaClient) -> Result:
+    """Access certification campaigns (scheduled and recurring reviews)."""
+    found, skipped = [], []
+    for c in _gov_list(client, "/v1/campaigns", first=True):
+        name = c.get("name", c["id"])
+        if c.get("status") in FINISHED_CAMPAIGN:
+            skipped.append(Skipped("campaign", name, f"status {c['status']}: finished campaigns can't be changed"))
+            continue
+        found.append(Found("okta_campaign", c["id"], name))
+    return found, skipped
+
+
+def collections(client: OktaClient) -> Result:
+    """Resource collections (bundles of apps and entitlements requested together)."""
+    return [
+        Found("okta_collection", c["id"], c.get("name", c["id"]))
+        for c in _gov_list(client, "/v1/collections", first=True)
+    ], []
+
+
+def entitlements(client: OktaClient) -> Result:
+    """Entitlements of each app, and entitlement bundles."""
+    found = [
+        Found("okta_entitlement_bundle", b["id"], b.get("name", b["id"]))
+        for b in _gov_list(client, "/v1/entitlement-bundles", first=True)
+    ]
+    app_list, _ = apps(client)
+    for app in app_list:
+        flt = f'parent.externalId eq "{app.import_id}" AND parent.type eq "APPLICATION"'
+        for e in _gov_list(client, "/v1/entitlements", {"filter": flt}):
+            found.append(Found("okta_entitlement", e["id"], f"{app.label} - {e.get('name', e['id'])}"))
+    return found, []
+
+
+def access_requests(client: OktaClient) -> Result:
+    """Access request settings for the org, and for each app that has request
+    conditions: its settings, conditions and approval sequences."""
+    if client.get_one(GOV + "/v2/request-settings", forbidden_ok=False) is None:
+        raise OktaFeatureUnavailable("no Okta Identity Governance access requests (request-settings returned 404)")
+    found = [Found("okta_request_setting_organization", "default", "org access request settings")]
+    app_list, _ = apps(client)
+    for app in app_list:
+        if not _gov_list(client, f"/v2/resources/{app.import_id}/request-conditions"):
+            continue
+        found.append(Found("okta_request_setting_resource", app.import_id, app.label))
+        found.append(Found("okta_request_conditions", app.import_id, app.label))
+        for seq in _gov_list(client, f"/v2/resources/{app.import_id}/request-sequences"):
+            label = f"{app.label} - {seq.get('name', seq['id'])}"
+            found.append(Found("okta_request_sequence", f"{app.import_id}/{seq['id']}", label))
+    return found, []
+
+
 # Settings every org has exactly one of: (resource, import ID, label, path that proves read access).
 ORG_SINGLETONS = [
     ("okta_org_configuration", "_", "org configuration", "/api/v1/org"),
@@ -739,14 +813,28 @@ COLLECTORS: dict[str, Callable[[OktaClient], Result]] = {
     "email_servers": email_servers,
     "captchas": captchas,
     "org_settings": org_settings,
+    "access_certifications": access_certifications,
+    "collections": collections,
+    "entitlements": entitlements,
+    "access_requests": access_requests,
     "users": users,
     "group_memberships": group_memberships,
     "app_users": app_users,
 }
 
 # Left out unless named in --include: large orgs have thousands of users, and
-# many teams keep users and memberships out of Terraform on purpose.
-OPT_IN = {"users", "group_memberships", "app_users"}
+# many teams keep users and memberships out of Terraform on purpose. The
+# governance kinds need OIG and okta.governance.* scopes; requesting scopes a
+# service app wasn't granted fails the whole token request, so they're opt-in too.
+OPT_IN = {
+    "users",
+    "group_memberships",
+    "app_users",
+    "access_certifications",
+    "collections",
+    "entitlements",
+    "access_requests",
+}
 
 # Okta API scopes each kind reads with, for OAuth service apps. Only the scopes
 # for the chosen kinds are requested, so an app needs only what's actually used.
@@ -781,6 +869,10 @@ KIND_SCOPES: dict[str, tuple[str, ...]] = {
     "email_servers": ("okta.emailServers.read",),
     "captchas": ("okta.captchas.read",),
     "org_settings": ("okta.orgs.read", "okta.threatInsights.read", "okta.rateLimits.read"),
+    "access_certifications": ("okta.governance.accessCertifications.read",),
+    "collections": ("okta.governance.collections.read",),
+    "entitlements": ("okta.governance.entitlements.read", "okta.apps.read"),
+    "access_requests": ("okta.governance.accessRequests.read", "okta.apps.read"),
     "users": ("okta.users.read",),
     "group_memberships": ("okta.groups.read",),
     "app_users": ("okta.apps.read",),
@@ -836,6 +928,15 @@ KIND_TYPES: dict[str, tuple[str, ...]] = {
     "email_servers": ("okta_email_smtp_server",),
     "captchas": ("okta_captcha", "okta_captcha_org_wide_settings"),
     "org_settings": tuple(t for t, *_ in ORG_SINGLETONS),
+    "access_certifications": ("okta_campaign",),
+    "collections": ("okta_collection",),
+    "entitlements": ("okta_entitlement_bundle", "okta_entitlement"),
+    "access_requests": (
+        "okta_request_setting_organization",
+        "okta_request_setting_resource",
+        "okta_request_conditions",
+        "okta_request_sequence",
+    ),
     "users": ("okta_user",),
     "group_memberships": ("okta_group_memberships",),
     "app_users": ("okta_app_user",),

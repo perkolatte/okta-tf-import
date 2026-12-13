@@ -30,6 +30,10 @@ Transport = Callable[[str, dict[str, str]], Response]
 class OktaError(Exception):
     """Raised when Okta returns an error the client can't recover from."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # the HTTP status, when Okta answered with one
+
 
 class OktaForbidden(OktaError):
     """Okta returned 403: this admin or token isn't allowed to read the endpoint."""
@@ -169,7 +173,7 @@ class OktaClient:
         if denied is not None or resp.status == 404:
             return None
         if resp.status >= 400:
-            raise OktaError(_error_message(resp, url))
+            raise OktaError(_error_message(resp, url), resp.status)
         return json.loads(resp.body)
 
     def get_all(self, path: str, params: dict[str, str] | None = None, key: str | None = None) -> list[dict]:
@@ -189,7 +193,7 @@ class OktaClient:
             if denied is not None:
                 raise denied
             if resp.status >= 400:
-                raise OktaError(_error_message(resp, url))
+                raise OktaError(_error_message(resp, url), resp.status)
             page = json.loads(resp.body or b"[]")
             nxt = next_link(resp.headers.get("link"))
             if key is not None and isinstance(page, dict):

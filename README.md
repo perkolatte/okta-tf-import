@@ -42,9 +42,15 @@ Terraform 1.5+ can generate configuration for existing resources, but it needs a
 | `email_servers` | `okta_email_smtp_server` |
 | `captchas` | `okta_captcha`, `okta_captcha_org_wide_settings` |
 | `org_settings` | `okta_org_configuration`, `okta_threat_insight_settings`, `okta_rate_limiting` |
+| `access_certifications` (only with `--include`) | `okta_campaign` (scheduled and recurring campaigns; finished ones are skipped) |
+| `collections` (only with `--include`) | `okta_collection` |
+| `entitlements` (only with `--include`) | `okta_entitlement` (per app), `okta_entitlement_bundle` |
+| `access_requests` (only with `--include`) | `okta_request_setting_organization`, and for each app with request conditions: `okta_request_setting_resource`, `okta_request_conditions`, `okta_request_sequence` |
 | `users` (only with `--include`) | `okta_user` |
 | `group_memberships` (only with `--include`) | `okta_group_memberships` (all current members, `track_all_users`) |
 | `app_users` (only with `--include`) | `okta_app_user` (users assigned to an app directly, not through a group) |
+
+The four Identity Governance (OIG) kinds read the `/governance/api` endpoints and are only read when named in `--include`, e.g. `--include access_certifications,collections,entitlements,access_requests` alongside the kinds you want. In an org without OIG they print "not available in this org" and the rest of the run carries on. With an OAuth service app, grant the matching `okta.governance.*.read` scopes first: they're requested only when these kinds are included, because Okta rejects a token request for scopes the app wasn't granted.
 
 `users`, `group_memberships` and `app_users` are left out unless you name them in `--include`: large orgs have thousands of users, and many teams keep people out of Terraform on purpose. Groups filled by a group rule are skipped for `group_memberships`, so Terraform and the rule don't fight over the member list.
 
@@ -79,12 +85,14 @@ Options:
 --out FILE             where to write import blocks (default imports.tf)
 --provider-file FILE   also write a provider block for the org
 --include KINDS        only these kinds, comma-separated (see --list-kinds);
-                       users, group_memberships and app_users are only read when named here
+                       users, group_memberships, app_users and the OIG kinds are only read when named here
 --exclude KINDS        skip these kinds
 --name GLOB            only objects whose label matches, e.g. 'dept-*' (repeatable)
 --exclude-name GLOB    skip objects whose label matches (repeatable)
+--id GLOB              only objects whose Okta ID (or part of a nested ID) matches (repeatable)
 --state FILE           leave out objects this Terraform state already manages
 --check                with --state: list what Terraform doesn't manage, write nothing
+--json                 with --check: print the report as JSON
 --fix-generated FILE   clean up config from terraform plan -generate-config-out
 --split                with --fix-generated: one generated_<kind>.tf per kind
 --coverage SCHEMA      compare with `terraform providers schema -json` output (- for stdin)
@@ -102,6 +110,8 @@ The token is only read from the environment, never from a flag, so it doesn't en
 okta-tf-import --org-url https://your-org.okta.com --include groups,group_rules \
   --name 'dept-*' --exclude-name '*test*'
 ```
+
+`--id` does the same with Okta IDs. A nested import ID such as `policy_id/rule_id` matches if the whole ID or either part matches, so `--id 00p1abc` picks a policy's rules as well as the policy. Use it when two objects share a name.
 
 Nested objects carry their parent in the label (`Default Policy - Allow IT`, `Engineering - Ada Lovelace`), so `--name 'Default Policy*'` picks a policy and its rules together. With `--check`, the same filters limit what's reported.
 
@@ -126,6 +136,18 @@ okta-tf-import --org-url https://your-org.okta.com --state state.json --check
 ```
 
 It prints each unmanaged object and exits with status 3, or 0 if there's nothing to report (1 means an error, 2 a usage mistake). Run it on a schedule in CI to catch changes made outside code review. Use the same `--include` and `--exclude` as your imports so kinds you leave out on purpose aren't reported.
+
+Add `--json` to get the report as a JSON document on stdout, for posting to Slack or opening a ticket. It's printed even when nothing is unmanaged, and the exit status is the same:
+
+```json
+{
+  "state": "state.json",
+  "unmanaged": 1,
+  "objects": [
+    {"type": "okta_network_zone", "id": "nzo2", "label": "Office IPs", "kind": "network_zones"}
+  ]
+}
+```
 
 [`examples/drift-check.yml`](examples/drift-check.yml) is a ready-made GitHub Actions workflow that does this every weekday with a read-only OAuth service app. It fails the run when it finds something, so GitHub emails you, and lists the objects in the run summary. Copy it to `.github/workflows/`, then set the `OKTA_ORG_URL` and `OKTA_CLIENT_ID` variables, the `OKTA_PRIVATE_KEY` secret, and your backend's credentials.
 
@@ -233,7 +255,8 @@ It lists the types it imports with deprecated types, the types whose objects it 
 
 - Import "New ASN" behaviors once `okta_behavior_new_asn` is in a provider release
 - Import location behaviors with a radius as `okta_behavior_anomalous_location` instead of the deprecated `okta_behavior`, once the SDK fix reaches a provider release
-- Move org-wide CAPTCHA settings from the deprecated `okta_captcha_org_wide_settings` to `okta_org_captcha` (same import ID), after testing it in an org with a CAPTCHA
+- Move org-wide CAPTCHA settings from the deprecated `okta_captcha_org_wide_settings` to `okta_org_captcha` once its Read sets `enabled_pages`. In provider 8.0.0 it only reads `captcha_id`, so imported config would drop the pages CAPTCHA is on.
+- Cover the rest of the provider's resource types: see [docs/COVERAGE_PLAN.md](docs/COVERAGE_PLAN.md)
 
 ## Development
 

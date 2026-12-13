@@ -19,6 +19,28 @@ SAME_OBJECTS = {
     "okta_app_oauth_redirect_uri": "the redirect_uris of okta_app_oauth",
     "okta_group_owners": "okta_group_owner",
     "okta_user_group_memberships": "okta_group_memberships",
+    "okta_request_condition": "okta_request_conditions",
+    "okta_app_signon_policy_rules": "okta_app_signon_policy_rule",
+    "okta_app_access_policy_assignment": "the authentication_policy of each app",
+    # One type per standard role for OAuth service apps; okta_app_oauth_role_assignment covers them all.
+    **{
+        f"okta_oauth2_v1_clients_role_{role}": "okta_app_oauth_role_assignment"
+        for role in (
+            "access_certifications_admin",
+            "access_requests_admin",
+            "api_access_management_admin",
+            "app_admin",
+            "custom",
+            "group_membership_admin",
+            "help_desk_admin",
+            "org_admin",
+            "read_only_admin",
+            "report_admin",
+            "super_admin",
+            "user_admin",
+            "workflows_admin",
+        )
+    },
 }
 
 

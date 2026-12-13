@@ -312,3 +312,34 @@ SAMPLE_ORG: dict[str, list[dict]] = {
     "/api/v1/threats/configuration": {"action": "audit"},
     "/api/v1/rate-limit-settings/per-client": {"defaultMode": "ENFORCE"},
 }
+
+
+def _ent_filter(app_id: str, after: str | None = None) -> str:
+    """The fake's key for an app's entitlement list (query keys sorted)."""
+    query = {"filter": f'parent.externalId eq "{app_id}" AND parent.type eq "APPLICATION"'}
+    if after:
+        query["after"] = after
+    return "/governance/api/v1/entitlements?" + urlencode(sorted(query.items()))
+
+
+# Okta Identity Governance, for an org that has it. Lists come back as {"data": [...]}.
+SAMPLE_OIG: dict = {
+    "/governance/api/v1/campaigns": {
+        "data": [
+            {"id": "icis1", "name": "Quarterly Slack review", "status": "SCHEDULED"},
+            {"id": "icis2", "name": "Q3 Slack review", "status": "COMPLETED"},
+        ],
+        "_links": {},
+    },
+    "/governance/api/v1/collections": {"data": [{"id": "0cl1", "name": "Engineering starter kit"}], "_links": {}},
+    "/governance/api/v1/entitlement-bundles": {"data": [{"id": "enb1", "name": "Slack admins"}], "_links": {}},
+    _ent_filter("0oa3"): {
+        "data": [{"id": "esp1", "name": "Workspace role"}],
+        "_links": {"next": {"href": ORG + _ent_filter("0oa3", after="esp1")}},
+    },
+    _ent_filter("0oa3", after="esp1"): {"data": [{"id": "esp2", "name": "Channel access"}], "_links": {}},
+    "/governance/api/v2/request-settings": {"subprocessorsAcknowledged": True},
+    "/governance/api/v2/resources/0oa3/request-conditions": {"data": [{"id": "rc1", "name": "Engineers"}]},
+    "/governance/api/v2/resources/0oa3/request-sequences": {"data": [{"id": "rsq1", "name": "Manager then IT"}]},
+    "/governance/api/v2/resources/0oa2/request-conditions": {"data": []},
+}

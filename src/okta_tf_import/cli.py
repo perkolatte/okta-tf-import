@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import http.client
+import json
 import os
 import sys
 from collections.abc import Sequence
@@ -13,7 +14,7 @@ from pathlib import Path
 from . import __version__
 from .client import OktaClient, OktaError, OktaFeatureUnavailable, OktaForbidden
 from .render import import_blocks, provider_block
-from .resources import COLLECTORS, OPT_IN, Found, Skipped, scopes_for
+from .resources import COLLECTORS, OPT_IN, TYPE_KIND, Found, Skipped, scopes_for
 from .state import is_managed, load_state
 
 
@@ -54,6 +55,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="skip objects whose label matches this pattern (case-insensitive, repeatable)",
     )
     p.add_argument(
+        "--id",
+        action="append",
+        metavar="GLOB",
+        help="only objects whose Okta ID matches, e.g. 00g1abc (any part of a nested ID like policy/rule; repeatable)",
+    )
+    p.add_argument(
         "--state",
         help="skip objects this Terraform state already manages (`terraform state pull` or `terraform show -json`)",
     )
@@ -61,6 +68,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--check",
         action="store_true",
         help=f"with --state: list objects Terraform doesn't manage, write nothing, exit {EXIT_UNMANAGED} if any",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="with --check: print the unmanaged objects as JSON instead of text",
     )
     p.add_argument(
         "--fix-generated",
@@ -102,12 +114,26 @@ def _label_matches(label: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(label, p.casefold()) for p in patterns)
 
 
-def filter_by_name(found: list[Found], names: Sequence[str] | None, exclude: Sequence[str] | None) -> list[Found]:
-    """Keep objects whose label matches a --name pattern (if any) and no --exclude-name pattern."""
+def _id_matches(import_id: str, patterns: Sequence[str]) -> bool:
+    # Nested IDs look like policy/rule or app/user: a pattern can match the whole ID or any part.
+    parts = [import_id, *import_id.split("/")]
+    return any(fnmatch.fnmatchcase(part, p) for part in parts for p in patterns)
+
+
+def filter_by_name(
+    found: list[Found],
+    names: Sequence[str] | None,
+    exclude: Sequence[str] | None,
+    ids: Sequence[str] | None = None,
+) -> list[Found]:
+    """Keep objects whose label matches a --name pattern (if any), whose ID matches
+    an --id pattern (if any), and whose label matches no --exclude-name pattern."""
     return [
         f
         for f in found
-        if (not names or _label_matches(f.label, names)) and not (exclude and _label_matches(f.label, exclude))
+        if (not names or _label_matches(f.label, names))
+        and (not ids or _id_matches(f.import_id, ids))
+        and not (exclude and _label_matches(f.label, exclude))
     ]
 
 
@@ -168,6 +194,9 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
     if args.split:
         print("error: --split goes with --fix-generated", file=sys.stderr)
         return 2
+    if args.json and not args.check:
+        print("error: --json goes with --check", file=sys.stderr)
+        return 2
     if args.check and not args.state:
         print("error: --check needs --state", file=sys.stderr)
         return 2
@@ -196,16 +225,16 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
     except (OktaError, OSError, http.client.HTTPException) as e:  # e.g. the token request couldn't connect
         print(f"error: {e}", file=sys.stderr)
         return 1
-    if args.name or args.exclude_name:
-        kept = filter_by_name(found, args.name, args.exclude_name)
-        print(f"  {len(found) - len(kept)} left out by --name/--exclude-name", file=sys.stderr)
+    if args.name or args.exclude_name or args.id:
+        kept = filter_by_name(found, args.name, args.exclude_name, args.id)
+        print(f"  {len(found) - len(kept)} left out by --name/--exclude-name/--id", file=sys.stderr)
         found = kept
     if state is not None:
         managed = [f for f in found if is_managed(f, state)]
         found = [f for f in found if f not in managed]
         print(f"  {len(managed)} already in {args.state}, left out", file=sys.stderr)
     if args.check:
-        return _report_unmanaged(found, args.state)
+        return _report_unmanaged(found, args.state, as_json=args.json)
 
     Path(args.out).write_text(import_blocks(found))
     print(f"Wrote {len(found)} import blocks to {args.out}", file=sys.stderr)
@@ -222,7 +251,15 @@ def main(argv: Sequence[str] | None = None, client: OktaClient | None = None) ->
     return 0
 
 
-def _report_unmanaged(found: list[Found], state_file: str) -> int:
+def _report_unmanaged(found: list[Found], state_file: str, as_json: bool = False) -> int:
+    if as_json:
+        # Always a JSON document on stdout, even when empty, so CI can parse it unconditionally.
+        objects = [
+            {"type": f.tf_type, "id": f.import_id, "label": f.label, "kind": TYPE_KIND.get(f.tf_type, "other")}
+            for f in sorted(found, key=lambda f: (f.tf_type, f.label))
+        ]
+        print(json.dumps({"state": state_file, "unmanaged": len(objects), "objects": objects}, indent=2))
+        return EXIT_UNMANAGED if found else 0
     if not found:
         print(f"Everything okta-tf-import can import is managed in {state_file}.", file=sys.stderr)
         return 0

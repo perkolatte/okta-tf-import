@@ -1,6 +1,6 @@
 import json
 
-from fake_okta import ORG, SAMPLE_ORG, FakeOkta, client_for
+from fake_okta import ORG, SAMPLE_OIG, SAMPLE_ORG, FakeOkta, client_for
 
 from okta_tf_import import cli
 from okta_tf_import.fixup import fix_file, parse, render
@@ -29,7 +29,7 @@ def test_a_feature_the_org_lacks_skips_the_kind_not_the_run(tmp_path, capsys):
 
 def test_every_type_maps_to_its_kind():
     assert set(KIND_TYPES) == set(COLLECTORS)
-    client = client_for(FakeOkta(SAMPLE_ORG))
+    client = client_for(FakeOkta({**SAMPLE_ORG, **SAMPLE_OIG}))
     for kind, collect in COLLECTORS.items():
         for f in collect(client)[0]:
             assert TYPE_KIND[f.tf_type] == kind, f
